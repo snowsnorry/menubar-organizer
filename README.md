@@ -30,6 +30,8 @@ To read and rearrange menu bar items, grant Menubar Organizer access in **System
 
 The settings window groups items as visible or hidden. Edits remain a draft until you press **OK**; **Cancel** or closing the window discards them. Reordering edits the system menu bar position table after **OK** or while restoring a saved layout at launch. Items can also be moved with the inspector controls. Missing apps keep their saved positions, while newly discovered apps remain visible.
 
+When apps launch or quit during icon discovery, obsolete inventories are discarded and reread up to three times. Transient auto-hide failures retry in the background with fresh targets; they preserve accepted hiding and do not open an error window. A persistent failure to restore hiding still reports a cause and action.
+
 At launch, the app restores the saved order before hiding saved hidden items. If access to the system position table is unavailable, it applies hiding and keeps the saved order for a later retry without opening a permission dialog during startup.
 
 Clicking the `…` status item or pressing Command-Shift-H reveals hidden items; clicking it again hides them. The default inactivity interval is five seconds. Moving the pointer in the menu bar restarts the interval, while an open menu pauses it. Some menus do not send reliable accessibility notifications, so dismissal with Escape can leave items visible until the next click outside the menu bar.

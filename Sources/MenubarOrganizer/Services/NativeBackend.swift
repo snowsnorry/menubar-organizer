@@ -36,6 +36,16 @@ final class NativeBackend: LayoutBackend {
     private func invalidateInventory() { cachedInventory = nil; cacheTime = nil }
 
     private func inventory(refresh: Bool) async throws -> [NativeItem] {
+        try await InventoryRecoveryPolicy.read {
+            do { return try await self.inventoryOnce(refresh: refresh) }
+            catch {
+                self.invalidateInventory()
+                throw error
+            }
+        }
+    }
+
+    private func inventoryOnce(refresh: Bool) async throws -> [NativeItem] {
         let currentFingerprint = fingerprint
         let currentForeground = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if let cachedInventory, let cacheTime, explicitReorderingGeneration != nil,

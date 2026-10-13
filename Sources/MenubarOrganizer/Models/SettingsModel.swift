@@ -228,7 +228,11 @@ final class SettingsModel {
             if pendingAutomaticRestore, isTransientInventoryError(error) {
                 scheduleAutomaticRecovery()
             }
-            if !isTransientInventoryError(error) { reportFailure(backendErrorMessage(error)) }
+            if !isTransientInventoryError(error) {
+                reportFailure(backendErrorMessage(error))
+            } else {
+                statusMessage = lastExplicitApplyFailure ?? failureMessage
+            }
             return
         }
         guard token == revision, !stopped else { return }
@@ -739,7 +743,16 @@ final class SettingsModel {
                     : allowReordering && report.error != nil
                     ? L10n.text("status.reorderPartiallyApplied")
                     : L10n.text("status.partial")
-            case .failed: reportFailure(layoutErrorMessage(report.error))
+            case .failed:
+                if intent == .automatic, report.visibilityApplied && backend.visibility.isActive {
+                    // A diagnostic read failed after hiding was accepted.
+                    statusMessage = lastExplicitApplyFailure
+                } else if intent == .automatic,
+                          InventoryRecoveryPolicy.isTransient(report.error ?? "") {
+                    scheduleAutomaticRecovery()
+                } else {
+                    reportFailure(layoutErrorMessage(report.error, reordering: allowReordering))
+                }
             case .superseded: break
             }
             if report.visibilityApplied, backend.visibility.isActive {
@@ -902,17 +915,16 @@ final class SettingsModel {
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     private func isTransientInventoryError(_ error: any Error) -> Bool {
-        if let discovery = error as? NativeDiscoveryError {
-            return discovery == .staleGeometry || discovery == .timeBudgetExceeded
-        }
-        return (error as? NativeBackend.MoveError) == .expired
+        InventoryRecoveryPolicy.isTransient(String(describing: error))
     }
 
-    private func scheduleAutomaticRecovery() {
+    private func scheduleAutomaticRecovery(visibilityRetry: Bool = false) {
         guard !stopped, automaticRecoveryTask == nil else { return }
         let delays = [0.5, 1.0, 2.0, 4.0, 8.0]
         guard automaticRecoveryAttempt < delays.count else {
-            reportFailure(L10n.text("status.inventoryUnavailable"))
+            // Inventory diagnostics cannot turn an accepted restriction into
+            // a failure. Only failed recovery of actual hiding needs attention.
+            if !backend.visibility.isActive { reportFailure(L10n.text("status.inventoryUnavailable")) }
             return
         }
         let delay = delays[automaticRecoveryAttempt]
@@ -924,12 +936,22 @@ final class SettingsModel {
             guard let self, !Task.isCancelled, !self.stopped else { return }
             self.automaticRecoveryTask = nil
             if self.isBusy {
-                self.refreshAfterBusy = true
+                if visibilityRetry {
+                    self.automaticRecoveryAttempt -= 1
+                    self.scheduleAutomaticRecovery(visibilityRetry: true)
+                } else {
+                    self.refreshAfterBusy = true
+                }
                 return
             }
             Logger(subsystem: "local.menubarorganizer.app", category: "visibility")
                 .notice("Running automatic visibility recovery retry; attempt=\(self.automaticRecoveryAttempt)")
-            await self.refresh(adoptObserved: false)
+            if visibilityRetry {
+                guard self.reveal.state == .collapsed else { self.finishAutomaticRecovery(); return }
+                await self.run(self.reveal.requestHide())
+            } else {
+                await self.refresh(adoptObserved: false)
+            }
         }
     }
 
@@ -978,12 +1000,13 @@ final class SettingsModel {
         return layoutErrorMessage(String(describing: error))
     }
 
-    private func layoutErrorMessage(_ error: String?) -> String {
+    private func layoutErrorMessage(_ error: String?, reordering: Bool = false) -> String {
         if error == "nonintrusiveReorderingUnavailable" { return L10n.text("status.orderSavedNotApplied") }
-        if error == "reorderVerificationFailed" || error == "expired" {
+        if error == "reorderVerificationFailed" || (reordering && error == "expired") {
             return L10n.text("status.reorderNotApplied")
         }
         if error == "obstructed" { return L10n.text("status.reorderObstructed") }
+        if InventoryRecoveryPolicy.isTransient(error ?? "") { return L10n.text("status.inventoryUnavailable") }
         if let key = OperationFailureMessage.key(for: error) { return L10n.text(key) }
         return L10n.text("status.failed")
     }
@@ -1050,6 +1073,7 @@ final class SettingsModel {
             }
         }
         guard let effect = effects.last(where: { $0 == .showHidden || $0 == .hideHidden }) else { return }
+        if effect == .showHidden { finishAutomaticRecovery() }
         await serialize { [self] in
             guard token == visibilityRevision, !stopped else { return }
             do {
@@ -1098,7 +1122,18 @@ final class SettingsModel {
                     reveal.confirmVisibility(.hidden)
                 }
                 guard token == visibilityRevision, !stopped else { return }
-                reportFailure(backendErrorMessage(error))
+                let code = layoutErrorCode(String(describing: error))
+                Logger(subsystem: "local.menubarorganizer.app", category: "visibility")
+                    .notice("Visibility operation deferred or failed; reason=\(code, privacy: .public); active=\(self.backend.visibility.isActive, privacy: .public)")
+                if effect == .hideHidden, isTransientInventoryError(error) {
+                    // Apps can quit or launch between discovery and activation.
+                    // Keep the accepted filter, or retry hiding with fresh targets.
+                    if !backend.visibility.isActive {
+                        scheduleAutomaticRecovery(visibilityRetry: true)
+                    }
+                } else {
+                    reportFailure(backendErrorMessage(error))
+                }
             }
         }
     }
