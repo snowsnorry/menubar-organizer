@@ -1,16 +1,14 @@
 import AppKit
-import Darwin
 import ObjectiveC
 import OSLog
 import OrganizerCore
 
-/// Bundle-wide private assessment adapter, restricted to the tested OS build.
+/// Bundle-wide private assessment adapter, validated against the runtime interface.
 /// Successful activation means the service accepted the request, not that every
 /// icon or system interaction has been independently verified.
 @MainActor
 final class VisibilityDriver {
     enum DriverError: Error, LocalizedError, Sendable {
-        case unsupportedBuild
         case runtimeUnavailable
         case competingManager
         case invalidTarget(String)
@@ -23,7 +21,6 @@ final class VisibilityDriver {
 
         var errorDescription: String? {
             switch self {
-            case .unsupportedBuild: "Visibility control is supported only on the tested macOS build 26A428."
             case .runtimeUnavailable: "The menu bar service is unavailable or its interface has changed."
             case .competingManager: "Another menu bar manager is running."
             case .invalidTarget(let bundle): "This application cannot be hidden: \(bundle)."
@@ -256,13 +253,8 @@ final class VisibilityDriver {
         let invalidate: IMP
 
         static func load() throws -> Runtime {
-            var count = 0
-            guard sysctlbyname("kern.osversion", nil, &count, nil, 0) == 0, count > 0 else { throw DriverError.unsupportedBuild }
-            var bytes = [CChar](repeating: 0, count: count)
-            guard sysctlbyname("kern.osversion", &bytes, &count, nil, 0) == 0,
-                  String(decoding: bytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) == "26A428" else {
-                throw DriverError.unsupportedBuild
-            }
+            // Validate the actual ABI, not the OS build number. Activation below
+            // also requires an acknowledgement from the system within a timeout.
             func method(_ type: AnyClass, _ name: String, _ encoding: String) -> IMP? {
                 guard let method = class_getInstanceMethod(type, NSSelectorFromString(name)),
                       let actual = method_getTypeEncoding(method), String(cString: actual) == encoding else { return nil }

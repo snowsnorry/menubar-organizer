@@ -52,6 +52,7 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         appMenu.addItem(quitCommand)
         NSApp.mainMenu = mainMenu
         model = SettingsModel()
+        model.onFailure = { [weak self] in self?.openSettings() }
         model.onDismissSettings = { [weak self] in self?.window?.orderOut(nil) }
         model.onApplyingSettings = { [weak self] applying in
             // Keep the settings/progress visible during an explicitly accepted

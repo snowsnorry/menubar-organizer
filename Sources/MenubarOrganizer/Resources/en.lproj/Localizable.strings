@@ -51,7 +51,6 @@
 "menu.title" = "Menubar Organizer";
 "status.preview" = "Interface preview — system actions disabled";
 "action.cancel" = "Cancel";
-"status.unsupportedOS" = "Menu bar control is supported only on the verified macOS build 26A428.";
 
 "menu.toggleHidden" = "Show or Hide Menu Bar Items";
 
@@ -107,3 +106,11 @@
 "status.legacyExtrasVisible" = "VPN or Time Machine could not be hidden and remain visible. Other icons continue to work normally.";
 
 "status.legacyExtrasRecoveryFailed" = "VPN or Time Machine restoration could not be verified. Reveal the icons again to retry; other icons continue to work normally.";
+"status.runtimeIncompatible" = "Icon hiding is unavailable: the macOS interface is missing or has changed. Menubar Organizer needs an update for this macOS version.";
+"status.competingManager" = "Hiding is blocked because another menu bar manager (such as Bartender or Ice) is running. Quit it, then click Refresh.";
+"status.activationTimedOut" = "Icons were not hidden: the macOS menu bar service did not respond in time. Click Refresh to retry. If it persists, restart the app.";
+"status.activationFailed" = "Icons were not hidden: the macOS menu bar service rejected the request. Click Refresh to retry. If it persists, the app’s compatibility with macOS needs to be checked.";
+"status.allocationFailed" = "Icons were not hidden: the system hiding request could not be created. Restart the app and retry.";
+"status.inventoryUnavailable" = "Could not read the menu bar icons and their positions. Close open menus and click Refresh. If it persists, restart the app.";
+"status.targetNotRunning" = "Could not hide icons: a selected app quit during the operation. Click Refresh to retry.";
+"status.invalidTarget" = "Could not hide icons: a selected item does not support hiding. Refresh the list and check the selected items.";

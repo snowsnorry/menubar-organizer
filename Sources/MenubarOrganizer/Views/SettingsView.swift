@@ -14,6 +14,17 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let failure = model.failureMessage {
+                Label(failure, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .background(Color.red.opacity(0.08))
+                    .accessibilityIdentifier("settings.failure")
+                Divider()
+            }
             if !model.accessibilityGranted {
                 permissionBanner
                 Divider()
@@ -41,7 +52,7 @@ struct SettingsView: View {
                 Text(L10n.text("settings.subtitle"))
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                if let status = model.statusMessage, !status.isEmpty {
+                if let status = model.statusMessage, !status.isEmpty, status != model.failureMessage {
                     Text(status)
                         .font(.caption)
                         .foregroundStyle(.secondary)

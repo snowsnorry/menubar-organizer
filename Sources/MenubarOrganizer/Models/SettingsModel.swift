@@ -12,6 +12,8 @@ final class SettingsModel {
     var selectedID: String?
     private(set) var isBusy = false
     private(set) var accessibilityGranted = false
+    private(set) var failureMessage: String?
+    @ObservationIgnored var onFailure: (() -> Void)?
     private(set) var statusMessage: String?
     @ObservationIgnored private var lastExplicitApplyFailure: String?
     private(set) var hideDelay = 5.0
@@ -68,7 +70,7 @@ final class SettingsModel {
             self.timer?.cancel(); self.timer = nil
             self.visibilityRevision &+= 1
             _ = self.reveal.suspend(reason: .backendUnavailable)
-            self.statusMessage = self.backendErrorMessage(error)
+            self.reportFailure(self.backendErrorMessage(error))
             Task { [weak self] in
                 guard let self else { return }
                 await self.suspend(reason: .backendUnavailable)
@@ -117,7 +119,7 @@ final class SettingsModel {
             reveal = RevealController(delay: hideDelay)
             draft.accept(document)
             loaded = true
-        } catch { statusMessage = L10n.text("status.loadFailed"); return }
+        } catch { reportFailure(L10n.text("status.loadFailed")); return }
         // Launch is read-only until discovery and permissions are verified.
         await refresh(adoptObserved: false, restoreSaved: true, restoreSavedOrder: true)
     }
@@ -172,7 +174,7 @@ final class SettingsModel {
         accessibilityGranted = AXIsProcessTrusted()
         guard accessibilityGranted else {
             await suspend(reason: .permissionsUnavailable)
-            statusMessage = L10n.text("status.accessibilityRequired")
+            reportFailure(L10n.text("status.accessibilityRequired"))
             return
         }
         isBusy = true
@@ -211,7 +213,7 @@ final class SettingsModel {
                     !$0.isPinnedSystemItem && !$0.isOmittedFromSettings && !$0.isUnavailableVisibleSystemItem
                 })?.id
             }
-            statusMessage = lastExplicitApplyFailure ?? (hasUnsavedChanges ? L10n.text("status.unsaved")
+            statusMessage = lastExplicitApplyFailure ?? failureMessage ?? (hasUnsavedChanges ? L10n.text("status.unsaved")
                 : requiresManualRetry ? L10n.text("status.manualRetry")
                 : backend.visibility.legacyWarnings.isEmpty ? nil : legacyWarningMessage(backend.visibility.legacyWarnings))
         } catch {
@@ -226,6 +228,7 @@ final class SettingsModel {
             if pendingAutomaticRestore, isTransientInventoryError(error) {
                 scheduleAutomaticRecovery()
             }
+            if !isTransientInventoryError(error) { reportFailure(backendErrorMessage(error)) }
             return
         }
         guard token == revision, !stopped else { return }
@@ -705,6 +708,7 @@ final class SettingsModel {
             }
             switch report.status {
             case .applied:
+                failureMessage = nil
                 applied = true
                 if report.visibilityApplied, backend.visibility.isActive {
                     lastAppliedHiddenLayout = requested
@@ -735,10 +739,11 @@ final class SettingsModel {
                     : allowReordering && report.error != nil
                     ? L10n.text("status.reorderPartiallyApplied")
                     : L10n.text("status.partial")
-            case .failed: statusMessage = layoutErrorMessage(report.error)
+            case .failed: reportFailure(layoutErrorMessage(report.error))
             case .superseded: break
             }
             if report.visibilityApplied, backend.visibility.isActive {
+                failureMessage = nil
                 lastAppliedHiddenLayout = requested
                 finishAutomaticRecovery()
                 if report.error != nil {
@@ -906,7 +911,10 @@ final class SettingsModel {
     private func scheduleAutomaticRecovery() {
         guard !stopped, automaticRecoveryTask == nil else { return }
         let delays = [0.5, 1.0, 2.0, 4.0, 8.0]
-        guard automaticRecoveryAttempt < delays.count else { return }
+        guard automaticRecoveryAttempt < delays.count else {
+            reportFailure(L10n.text("status.inventoryUnavailable"))
+            return
+        }
         let delay = delays[automaticRecoveryAttempt]
         automaticRecoveryAttempt += 1
         Logger(subsystem: "local.menubarorganizer.app", category: "visibility")
@@ -953,17 +961,21 @@ final class SettingsModel {
             ? "status.legacyExtrasRecoveryFailed" : "status.legacyExtrasVisible")
     }
 
+    private func reportFailure(_ message: String) {
+        let changed = failureMessage != message
+        failureMessage = message
+        statusMessage = message
+        if changed { onFailure?() }
+    }
+
     private func backendErrorMessage(_ error: any Error) -> String {
-        if let driverError = error as? VisibilityDriver.DriverError {
-            switch driverError {
-            case .unsupportedBuild: return L10n.text("status.unsupportedOS")
-            default: return L10n.text("status.backendUnavailable")
-            }
+        if error is VisibilityDriver.DriverError {
+            return layoutErrorMessage(String(describing: error))
         }
         if let discoveryError = error as? NativeDiscoveryError, discoveryError == .permissionDenied {
             return L10n.text("status.accessibilityRequired")
         }
-        return L10n.text("status.failed")
+        return layoutErrorMessage(String(describing: error))
     }
 
     private func layoutErrorMessage(_ error: String?) -> String {
@@ -972,7 +984,7 @@ final class SettingsModel {
             return L10n.text("status.reorderNotApplied")
         }
         if error == "obstructed" { return L10n.text("status.reorderObstructed") }
-        if error == "unsupportedBuild" { return L10n.text("status.unsupportedOS") }
+        if let key = OperationFailureMessage.key(for: error) { return L10n.text(key) }
         return L10n.text("status.failed")
     }
 
@@ -986,7 +998,7 @@ final class SettingsModel {
         if error?.hasPrefix("invalidTarget(") == true { return "invalidTarget" }
         if error?.hasPrefix("activationFailed(") == true { return "activationFailed" }
         let permitted: Set<String> = [
-            "unsupportedBuild", "runtimeUnavailable", "competingManager",
+            "runtimeUnavailable", "competingManager",
             "allocationFailed", "activationTimedOut", "superseded",
             "permissionDenied", "timeBudgetExceeded",
             "inventoryLimitExceeded", "staleGeometry", "ambiguousIdentity",
@@ -1062,6 +1074,8 @@ final class SettingsModel {
                 try await backend.setHiddenApplications(hidden, intent: intent)
                 Logger(subsystem: "local.menubarorganizer.app", category: "visibility").notice("Applied visibility: hidden applications=\(hidden.count), uptime=\(self.now)")
                 guard token == visibilityRevision, !stopped else { return }
+                if failureMessage != nil { statusMessage = L10n.text("status.applied") }
+                failureMessage = nil
                 reveal.confirmVisibility(backend.visibility.isActive ? .hidden : .visible)
                 if !backend.visibility.legacyWarnings.isEmpty {
                     statusMessage = legacyWarningMessage(backend.visibility.legacyWarnings)
@@ -1084,7 +1098,7 @@ final class SettingsModel {
                     reveal.confirmVisibility(.hidden)
                 }
                 guard token == visibilityRevision, !stopped else { return }
-                statusMessage = backendErrorMessage(error)
+                reportFailure(backendErrorMessage(error))
             }
         }
     }
