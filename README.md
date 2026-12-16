@@ -15,7 +15,7 @@ A gray eye with a lock indicates that visibility cannot be changed. The Organize
 
 The inactivity timer defaults to five seconds, ranges from 1 to 60 seconds, restarts on pointer movement in the menu bar and pauses for open menus. Some menus do not signal dismissal until the next outside click.
 
-At first import, items disabled in System Settings enter Always hide. During a session, disabling an item in macOS moves it to Show when expanded and keeps it hidden until the next reveal. Enabling it moves it to Always show. Choosing conditional display enables Show when expanded or active. Verified manual reorders update the observed slots in the unified list. Missing icons retain their slots.
+At first import, items disabled in System Settings enter Always hide. During a session, disabling an item in macOS moves it to Show when expanded and keeps it hidden until the next reveal. Enabling it moves it to Always show. Choosing conditional display enables Show when expanded or active. Verified manual reorders update the observed slots in the unified list. Closed applications keep their settings. When an application and its helpers are no longer running or installed, Organizer removes their rows from the saved layout after a second check at least five seconds later. Reinstalled applications are imported using the current macOS settings.
 
 ## Permissions and limits
 

@@ -61,6 +61,7 @@ final class NativeBackend {
     }
 
     private var lastFullScan = Date.distantPast
+    private var applicationPresence = ApplicationPresence()
     func invalidateInventory() { lastFullScan = .distantPast }
 
     private func scan() async throws -> [NativeItem] {
@@ -75,7 +76,8 @@ final class NativeBackend {
     }
 
     /// The registry, not the current AX inventory, supplies offline owners.
-    func catalog(_ saved: LayoutDocument, observations: [NativeItem]) throws -> LayoutDocument {
+    func catalog(_ saved: LayoutDocument, observations: [NativeItem],
+                 now: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> LayoutDocument {
         var doc = saved
         let observationsOnly = observations.map(\.item)
         let oldIDs = Set(doc.entries.map(\.id))
@@ -126,10 +128,17 @@ final class NativeBackend {
         }
         for key in current.keys.sorted() where key.hasPrefix("app:") && !doc.entries.contains(where: { $0.policyKey == key }) {
             let owner = String(key.dropFirst(4))
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier:owner) else { continue }
+            guard let url = ApplicationPresence.installedURL(for: owner) else { continue }
             var item = LayoutEntry(id:"offline:"+owner,bundleID:owner,name:url.deletingPathExtension().lastPathComponent)
             item.pendingImport = true
             doc.entries.append(item)
+        }
+        // A failed Launch Services lookup across the system is not an uninstall.
+        if ApplicationPresence.installedURL(for: "com.apple.finder") != nil {
+            let active = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+                .union(observationsOnly.compactMap(\.bundleID))
+            applicationPresence.removeUninstalled(from: &doc, active: active, now: now,
+                installed: { ApplicationPresence.installedURL(for: $0) != nil })
         }
         return try doc.validated()
     }
