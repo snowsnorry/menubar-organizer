@@ -36,8 +36,8 @@ enum NativeDiscovery {
         let launchDate: Date?
     }
 
-    static func scan(removedLegacyExtraIDs: Set<String> = []) async throws -> [NativeItem] {
-        try await scan(removedLegacyExtraIDs: removedLegacyExtraIDs, systemUIServerOnly: false)
+    static func scan(removedLegacyExtraIDs: Set<String> = [], owners: Set<String>? = nil) async throws -> [NativeItem] {
+        try await scan(removedLegacyExtraIDs: removedLegacyExtraIDs, systemUIServerOnly: false, owners:owners)
     }
 
     /// Fresh owner-only evidence for legacy mutations. Explicit AX absence
@@ -46,11 +46,12 @@ enum NativeDiscovery {
         try await scan(removedLegacyExtraIDs: removedLegacyExtraIDs, systemUIServerOnly: true)
     }
 
-    private static func scan(removedLegacyExtraIDs: Set<String>, systemUIServerOnly: Bool) async throws -> [NativeItem] {
+    private static func scan(removedLegacyExtraIDs: Set<String>, systemUIServerOnly: Bool, owners: Set<String>? = nil) async throws -> [NativeItem] {
         try Task.checkCancellation()
         guard AXIsProcessTrusted() else { throw NativeDiscoveryError.permissionDenied }
         let targets: [Target] = await MainActor.run {
             NSWorkspace.shared.runningApplications.compactMap { app in
+                if let owners, !owners.contains(app.bundleIdentifier ?? "") { return nil }
                 guard !systemUIServerOnly || app.bundleIdentifier == "com.apple.systemuiserver" else { return nil }
                 return Target(pid: app.processIdentifier, bundleID: app.bundleIdentifier,
                               name: app.localizedName ?? app.bundleIdentifier ?? "", launchDate: app.launchDate)
@@ -198,7 +199,9 @@ enum NativeDiscovery {
                 // table. Duplicate observations are rejected below and by the
                 // position store before a write.
                 let positionKey: String?
-                if bundle == "com.apple.controlcenter" || bundle == "com.apple.MenuBarAgent" {
+                if DiscoveredItem.isLiveActivity(identifier: identifier) {
+                    positionKey = nil
+                } else if bundle == "com.apple.controlcenter" || bundle == "com.apple.MenuBarAgent" {
                     let matches = SystemMenuItemKind.modulePositionKeys(metadata: metadata)
                     if matches.count == 1 {
                         positionKey = matches.first
@@ -219,7 +222,7 @@ enum NativeDiscovery {
                 } else if children.count == 1 {
                     positionKey = switch (bundle, kind) {
                     case ("com.apple.TextInputMenuAgent", .inputSource): "status:com.apple.TextInputMenuAgent::Item-0"
-                    case ("com.apple.weather.menu", .weather): "status:com.apple.weather.menu::Item-0"
+                    case ("com.apple.weather.menu", .weather): ItemRegistry.weatherPositionKey
                     case ("com.apple.campo", .spotlight): "status:com.apple.campo::Item-0"
                     default: nil
                     }

@@ -26,7 +26,7 @@ final class LayoutStoreTests: XCTestCase {
         }
     }
 
-    func testCorruptionPreservedByteForByteAndDefaultPersisted() throws {
+    func testCorruptionPreservedByteForByte() throws {
         try withStore { store, directory in
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let bad = Data([0xff, 0x00, 0x7b, 0x22])
@@ -36,27 +36,22 @@ final class LayoutStoreTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: backup), bad)
             XCTAssertEqual(try permissions(backup), 0o600)
             XCTAssertEqual(result.document, LayoutDocument())
-            XCTAssertEqual(try store.load().status, .loaded)
-            XCTAssertEqual(try store.load().document, LayoutDocument())
+            XCTAssertEqual(try Data(contentsOf:store.url), bad)
         }
     }
 
-    func testDirectSaveBacksUpCorruptData() throws {
+    func testDirectSaveProtectsCorruptData() throws {
         try withStore { store, directory in
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let bad = Data("broken".utf8)
             try bad.write(to: store.url)
-            try store.save(sample)
-            let backups = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "backup" }
-            XCTAssertEqual(backups.count, 1)
-            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(backups.first)), bad)
-            XCTAssertEqual(try store.load().document, sample)
+            XCTAssertThrowsError(try store.save(sample))
+            XCTAssertEqual(try Data(contentsOf:store.url),bad)
         }
     }
 
     func testUnsupportedVersionsAreNeverMutatedEvenOnDirectSave() throws {
-        for version in [0, 2, 999] {
+        for version in [0, 4, 999] {
             try withStore { store, directory in
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let original = Data("{\"version\":\(version),\"futureField\":true}".utf8)

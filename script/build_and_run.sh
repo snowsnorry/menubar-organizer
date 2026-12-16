@@ -11,8 +11,10 @@ APP_NAME="MenubarOrganizer"
 BUNDLE_ID="local.menubarorganizer.app"
 APP_BUNDLE="$ROOT_DIR/dist/$APP_NAME.app"
 mkdir -p "$ROOT_DIR/.build/cache"
-CLANG_MODULE_CACHE_PATH="$ROOT_DIR/.build/cache" swift build --disable-sandbox --product "$APP_NAME"
-BIN_DIR="$(swift build --disable-sandbox --show-bin-path)"
+export CLANG_MODULE_CACHE_PATH="$ROOT_DIR/.build/cache"
+CONFIGURATION="${CONFIGURATION:-release}"
+swift build --disable-sandbox -c "$CONFIGURATION" --product "$APP_NAME"
+BIN_DIR="$(swift build --disable-sandbox -c "$CONFIGURATION" --show-bin-path)"
 /bin/rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
@@ -56,8 +58,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
 <key>CFBundleName</key><string>$APP_NAME</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>2.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string><string>ru</string></array>
@@ -89,6 +91,17 @@ done
 if pgrep -u "$(id -u)" -x "$APP_NAME" >/dev/null 2>&1; then
   echo "$APP_NAME did not quit; installation cancelled." >&2
   exit 1
+fi
+if [[ -f "$HOME/Library/Application Support/MenubarOrganizer/recovery.json" ]]; then
+  echo "Finish menu bar recovery before updating." >&2
+  exit 1
+fi
+if [[ -e "$INSTALLED_APP" ]]; then
+  team() { codesign -dv "$1" 2>&1 | sed -n 's/^TeamIdentifier=//p'; }
+  if [[ "$(team "$INSTALLED_APP")" != "$(team "$APP_BUNDLE")" ]]; then
+    echo "Signing team changed. Set SIGN_IDENTITY to the existing developer identity." >&2
+    exit 1
+  fi
 fi
 INSTALL_STAGE="$(mktemp -d /Applications/.MenubarOrganizer-install.XXXXXX)"
 cleanup_install_stage() {

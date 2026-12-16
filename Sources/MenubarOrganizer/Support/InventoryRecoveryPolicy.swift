@@ -7,7 +7,7 @@ enum InventoryRecoveryPolicy {
     }
 
     /// Discard obsolete evidence and read again. Never relax identity checks or
-    /// release a visibility assertion to recover a changing inventory.
+    /// change visibility to recover a changing inventory.
     @MainActor
     static func read<T>(retryDelay: Duration = .milliseconds(150),
                         operation: () async throws -> T) async throws -> T {

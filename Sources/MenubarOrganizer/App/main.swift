@@ -55,8 +55,6 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         model.onFailure = { [weak self] in self?.openSettings() }
         model.onDismissSettings = { [weak self] in self?.window?.orderOut(nil) }
         model.onApplyingSettings = { [weak self] applying in
-            // Keep the settings/progress visible during an explicitly accepted
-            // system operation. Editing and cancellation never enter this path.
             self?.window?.level = applying ? .floating : .normal
         }
         menuObserver.onMenuOpenChanged = { [weak self] open in
@@ -68,7 +66,7 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         // Preserve the control icon's chosen position across launches.
-        statusItem.autosaveName = "MenubarOrganizerControl"
+        if !model.isPreview { statusItem.autosaveName = "MenubarOrganizerControl" }
         if let button = statusItem.button {
             button.setAccessibilityIdentifier("local.menubarorganizer.control")
             button.target = self; button.action = #selector(statusClicked)
@@ -132,7 +130,7 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         guard model.canToggleHidden, pendingIconCollapsed == nil else { return }
         // Keep the immediate click feedback until the entire operation finishes;
         // interaction polling must not replace it with the old backend state.
-        pendingIconCollapsed = !model.backend.visibility.isActive
+        pendingIconCollapsed = !model.collapsed
         updateStatusIcon()
         statusItem.button?.displayIfNeeded()
         menuInteraction = false
@@ -147,7 +145,7 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     private func updateStatusIcon() {
-        let collapsed = pendingIconCollapsed ?? model.backend.visibility.isActive
+        let collapsed = pendingIconCollapsed ?? model.collapsed
         guard collapsed != lastIconCollapsed, let button = statusItem.button else { return }
         lastIconCollapsed = collapsed
         button.image = collapsed ? MenuBarControlIcon.collapsed : MenuBarControlIcon.expanded
@@ -161,8 +159,8 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
             let created = NSWindow(contentViewController: controller)
             created.title = "Menubar Organizer"
             created.titleVisibility = .hidden
-            created.setContentSize(CommandLine.arguments.contains("--small") ? NSSize(width: 740, height: 520) : NSSize(width: 860, height: 640))
-            created.minSize = NSSize(width: 740, height: 520)
+            created.setContentSize(CommandLine.arguments.contains("--small") ? NSSize(width: 500, height: 460) : NSSize(width: 560, height: 680))
+            created.minSize = NSSize(width: 500, height: 460)
             created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             created.isReleasedWhenClosed = false
             created.hidesOnDeactivate = false
@@ -262,9 +260,7 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
                 let configuration = self.screenConfiguration()
                 guard configuration != self.lastScreenConfiguration else { return }
                 self.lastScreenConfiguration = configuration
-                // A display change does not change the filter's targets. Keep
-                // its assertion while the menu bar moves, then verify it once
-                // the last display reconfiguration has settled.
+                // Recheck after the last display reconfiguration has settled.
                 self.screenChangeTask?.cancel()
                 self.screenChangeGeneration &+= 1
                 let generation = self.screenChangeGeneration
@@ -325,6 +321,7 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private func pauseInteractionForScreenLock() {
         guard !terminating else { return }
         lifecycleInactive = true
+        Task { await model.suspend(reason: .lifecycle) }
         resetMenuTracking()
         ownMenuOpen = false
     }
@@ -332,9 +329,9 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     private func suspendForLifecycle() async {
         guard !terminating else { return }
         lifecycleInactive = true
+        Task { await model.suspend(reason: .lifecycle) }
         resetMenuTracking()
         ownMenuOpen = false
-        await model.suspend(reason: .lifecycle)
     }
 
     private func resumeFromLifecycle() async {
@@ -359,9 +356,36 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
         Task { await model.stop(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
-    func applicationWillTerminate(_ notification: Notification) {
-        model?.backend.visibility.invalidateForTermination()
+}
+
+if CommandLine.arguments.contains("--check-recovery") {
+    Task { @MainActor in
+        let session = RecoverySession()
+        do {
+            try session.acquire()
+            guard session.journal.records.isEmpty else { throw PreferenceError.locked }
+            try await session.protect()
+            let preferences = SystemPreferences()
+            for domain in Domain.allCases {
+                let count = (try? preferences.read(domain).count) ?? 0
+                print(domain.rawValue, count, session.protectedDomains.contains(domain))
+            }
+            print("AX", AXIsProcessTrusted(), "pending", session.journal.records.count)
+            session.release()
+            exit(0)
+        } catch { print(error); exit(1) }
     }
+    RunLoop.main.run()
+    exit(1)
+}
+
+if CommandLine.arguments.contains("--recovery-helper") {
+    Task { @MainActor in
+        do { try await RecoverySession.runHelper(); exit(0) }
+        catch { exit(1) }
+    }
+    RunLoop.main.run()
+    exit(1)
 }
 
 let application = NSApplication.shared

@@ -9,9 +9,20 @@ public enum PositionTableKeyResolver {
                                tableKeys: Set<String>) throws -> String {
         guard item.isSupported, item.isDirectlyAccessible,
               let bundle = item.bundleID, !bundle.isEmpty else { throw Failure.unmatched }
-        guard inventory.filter({ $0.bundleID == bundle }).count == 1 else { throw Failure.ambiguous }
+
 
         let bundlePrefix = "status:\(bundle)::"
+        if let identifier = item.identifier, !identifier.isEmpty {
+            let exact = bundlePrefix + identifier
+            let named = "status:\(item.name)::\(identifier)"
+            let matches = tableKeys.intersection([exact, named])
+            if matches.count == 1, let match = matches.first,
+               inventory.filter({ ($0.bundleID == bundle || $0.name == item.name) && $0.identifier == identifier }).count == 1,
+               match == exact || !inventory.contains(where: { $0.name == item.name && $0.bundleID != bundle }) {
+                return match
+            }
+        }
+        guard inventory.filter({ $0.bundleID == bundle }).count == 1 else { throw Failure.ambiguous }
         let bundleMatches = tableKeys.filter { $0.hasPrefix(bundlePrefix) }
         if let identifier = item.identifier, !identifier.isEmpty {
             let exact = bundlePrefix + identifier

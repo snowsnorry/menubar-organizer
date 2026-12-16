@@ -17,6 +17,10 @@ public struct DiscoveredItem: Equatable, Sendable {
     public var isPinnedSystemItem: Bool
     public var isOmittedFromSettings: Bool
 
+    public static func isLiveActivity(identifier: String?) -> Bool {
+        identifier?.hasPrefix("live-activity-pill-") == true
+    }
+
     public init(bundleID: String?, identifier: String?, name: String,
                 isDirectlyAccessible: Bool = true, isSupported: Bool = true, presentationID: String? = nil,
                 positionTableKey: String? = nil, systemServiceID: String? = nil,
@@ -40,6 +44,10 @@ public struct RegistryItem: Identifiable, Equatable, Sendable {
     public var entry: LayoutEntry
     public var availability: ItemAvailability
     public var linkedIconCount: Int
+    public var registered: Bool? = nil
+    /// Session-only evidence for icons with a position but no visibility policy.
+    public var hasVerifiedPosition = false
+    public var isLiveActivity = false
     public var isPinnedByDiscovery: Bool = false
     public var isOmittedFromSettings: Bool = false
     /// Number of observed visible layout rows preceding this read-only row.
@@ -52,21 +60,32 @@ public struct RegistryItem: Identifiable, Equatable, Sendable {
     /// A saved system position can outlive the menu bar item after macOS turns
     /// that item off. Keep the layout entry, but omit its unavailable visible row.
     public var isUnavailableVisibleSystemItem: Bool {
-        entry.group == .visible && availability == .absent &&
+        registered != true && entry.group == .visible && availability == .absent &&
             entry.bundleID.hasPrefix("com.apple.") && entry.id.hasPrefix("system-position:")
     }
-    /// Unsupported is a display section, never a persisted visibility group.
+    /// Read-only is a capability, independent of the saved policy.
     public var isUnsupportedInSettings: Bool {
-        return availability == .unsupported || availability == .ambiguous ||
-            (entry.bundleID.hasPrefix("com.apple.") && ItemRegistry.unsupportedSystemPositionIDs.contains(entry.id))
+        if isLiveActivity || availability == .unsupported || availability == .ambiguous { return true }
+        if ItemRegistry.positionOnlyKey(for: entry) != nil { return !hasVerifiedPosition }
+        return registered == false || (entry.bundleID.hasPrefix("com.apple.") && entry.policyKey == nil)
     }
     public var canReorder: Bool {
-        !isUnsupportedInSettings && !isPinnedSystemItem && availability == .available && linkedIconCount == 1
+        guard !isUnsupportedInSettings, !isPinnedSystemItem, linkedIconCount <= 1 else { return false }
+        if ItemRegistry.positionOnlyKey(for: entry) != nil {
+            return availability == .available && linkedIconCount == 1
+        }
+        return availability == .available || registered == true
     }
+    public var visibilityChoices: [ItemVisibility] {
+        guard canSetVisibility else { return [] }
+        return ItemVisibility.allCases.filter { $0 != .activity || entry.supportsActivity }
+    }
+
     public var canSetVisibility: Bool {
         if isUnsupportedInSettings { return false }
         if isPinnedSystemItem { return false }
         if entry.bundleID == ItemRegistry.organizerBundleID { return false }
+        if let registered { return registered && entry.policyKey != nil }
         if entry.bundleID.hasPrefix("com.apple.") {
             return ItemRegistry.systemVisibilityTarget(for: entry) != nil &&
                 (availability == .available || availability == .overflow ||
@@ -86,13 +105,20 @@ public enum ItemRegistry {
     public static let organizerBundleID = "local.menubarorganizer.app"
     public static let timeMachinePositionID = "system-position:status:com.apple.systemuiserver::com.apple.menuextra.TimeMachine"
     public static let vpnPositionID = "system-position:status:com.apple.systemuiserver::com.apple.menuextra.vpn"
-    public static let legacyExtraTargetPrefix = "legacy-extra:"
     public static let legacyExtraBundleIDs: Set<String> = ["com.apple.menuextra.vpn", "com.apple.menuextra.TimeMachine"]
-    public static let unsupportedSystemPositionIDs: Set<String> = [
-        "system-position:module:FocusModes",
+    public static let weatherPositionKey = "status:com.apple.weather.menu::Item-0"
+    /// Only exact owner/key pairs whose movement has been verified on the bar.
+    /// No visibility preference may be inferred from this mapping.
+    public static func positionOnlyKey(for entry: LayoutEntry) -> String? {
+        guard entry.bundleID == "com.apple.weather.menu",
+              entry.id == "system-position:" + weatherPositionKey else { return nil }
+        return weatherPositionKey
+    }
+
+    private static let visibilityLockedSystemIDs: Set<String> = [
         "system-position:module:AudioVideoModule",
-        "system-position:module:AirDrop",
-        "system-position:module:UserSwitcher"
+        "system-position:" + weatherPositionKey,
+        "system-position:status:com.apple.campo::Item-0"
     ]
 
     public static func isPinnedSystemPosition(_ entry: LayoutEntry) -> Bool {
@@ -100,36 +126,28 @@ public enum ItemRegistry {
         return entry.id == "system-position:module:Clock" || entry.id == "system-position:module:BentoBox-0"
     }
 
-    private static let moduleVisibilityTargets: [String: String] = [
-        "module:Battery": "system-item:0", "module:Bluetooth": "system-item:1",
-        "module:Displays": "system-item:3",
-        "module:KeyboardBrightness": "system-item:4", "module:Sound": "system-item:5",
-        "module:WiFi": "system-item:6", "module:ScreenMirroring": "system-item:7"
-    ]
+    /// The fixed right edge is supplied by macOS, regardless of where a
+    /// legacy layout stored the clock or a transient Control Center row.
+    public static func settingsRows(_ items: [RegistryItem]) -> [RegistryItem] {
+        let rows = items.filter {
+            !$0.isLiveActivity && !$0.isOmittedFromSettings && !$0.isUnavailableVisibleSystemItem
+        }
+        let fixed = rows.filter(\.isPinnedSystemItem)
+        return rows.filter { !$0.isPinnedSystemItem }
+            + fixed.filter { $0.id != "system-position:module:Clock" }
+            + fixed.filter { $0.id == "system-position:module:Clock" }
+    }
 
-    /// Return only targets whose discovery identity uniquely names a supported
-    /// system icon. The owner bundle is checked as well as the position key.
     public static func systemVisibilityTarget(for entry: LayoutEntry) -> String? {
-        if isPinnedSystemPosition(entry) { return nil }
-        if entry.bundleID == "com.apple.systemuiserver" {
-            return legacyExtraBundleIDs.first {
-                entry.id == "system-position:status:com.apple.systemuiserver::\($0)"
-            }.map { legacyExtraTargetPrefix + $0 }
-        }
-        if entry.bundleID == "com.apple.controlcenter" || entry.bundleID == "com.apple.MenuBarAgent" {
-            guard entry.id.hasPrefix("system-position:") else { return nil }
-            return moduleVisibilityTargets[String(entry.id.dropFirst("system-position:".count))]
-        }
-        let singleIconOwners: [String: String] = [
-            "com.apple.TextInputMenuAgent": "system-position:status:com.apple.TextInputMenuAgent::Item-0",
-            "com.apple.weather.menu": "system-position:status:com.apple.weather.menu::Item-0",
-            "com.apple.campo": "system-position:status:com.apple.campo::Item-0"
-        ]
-        return singleIconOwners[entry.bundleID] == entry.id ? entry.bundleID : nil
+        guard let definition = MenuPolicy.system[entry.id],
+              entry.bundleID == definition.bundle ||
+              (definition.bundle == "com.apple.MenuBarAgent" && entry.bundleID == "com.apple.controlcenter")
+        else { return nil }
+        return definition.key
     }
 
     /// Keep protected rows visible when loading layouts from older versions.
-    /// Legacy or unknown SystemUIServer rows cannot safely select the process-wide filter.
+    /// Unknown system identities never authorize preference changes.
     public static func recoveringUnsupportedVisibility(in saved: LayoutDocument) throws -> LayoutDocument {
         var result = try saved.validated()
         // Earlier builds offered a speculative Siri identity. It was not
@@ -140,17 +158,16 @@ public enum ItemRegistry {
         func mustRemainVisible(_ entry: LayoutEntry) -> Bool {
             entry.bundleID == organizerBundleID || isPinnedSystemPosition(entry) ||
                 (entry.bundleID == "com.apple.systemuiserver" && systemVisibilityTarget(for: entry) == nil) ||
-                unsupportedSystemPositionIDs.contains(entry.id)
+                visibilityLockedSystemIDs.contains(entry.id)
         }
         guard result.entries.contains(where: {
-            $0.group == .hidden && mustRemainVisible($0)
+            $0.group != .visible && mustRemainVisible($0)
         }) else {
             return result
         }
         for index in result.entries.indices where mustRemainVisible(result.entries[index]) {
             result.entries[index].group = .visible
         }
-        result.entries = result.entries(in: .visible) + result.entries(in: .hidden)
         return try result.validated()
     }
 
@@ -197,14 +214,13 @@ public enum ItemRegistry {
             let group = (bundle.hasPrefix("com.apple.") && id.hasPrefix("system-position:")) || bundle == organizerBundleID
                 ? ItemGroup.visible : groups[bundle] ?? .visible
             let entry = LayoutEntry(id: id, bundleID: bundle, name: observation.name, group: group)
-            if id.hasPrefix("system-position:") || bundle == organizerBundleID {
-                // New system items and the Organizer join at their observed position, including
-                // between two already-saved third-party entries.
+            if group != .alwaysHidden {
+                // Insert new items beside observed neighbors regardless of their reveal rule.
                 let preceding = observedOrder.prefix { $0 != id }.reversed()
-                    .compactMap { observedID in layout.entries.firstIndex(where: { $0.id == observedID && $0.group == .visible }) }.first
+                    .compactMap { observedID in layout.entries.firstIndex(where: { $0.id == observedID }) }.first
                 let following = observedOrder.drop { $0 != id }.dropFirst()
-                    .compactMap { observedID in layout.entries.firstIndex(where: { $0.id == observedID && $0.group == .visible }) }.first
-                let insertion = preceding.map { $0 + 1 } ?? following ?? layout.entries.firstIndex(where: { $0.group == .hidden }) ?? layout.entries.count
+                    .compactMap { observedID in layout.entries.firstIndex(where: { $0.id == observedID }) }.first
+                let insertion = preceding.map { $0 + 1 } ?? following ?? layout.entries.count
                 layout.entries.insert(entry, at: insertion)
             } else {
                 layout.entries.append(entry)
@@ -226,11 +242,10 @@ public enum ItemRegistry {
             records.append(LayoutEntry(id: id, bundleID: bundle, name: current.name))
         }
         var slots: [String: Int] = [:]
-        let visibleIDs = Set(layout.entries.filter { $0.group == .visible }.map(\.id))
         var visibleCount = 0
         for id in observedOrder {
             if !persistedIDs.contains(id) { slots[id] = visibleCount }
-            else if visibleIDs.contains(id) { visibleCount += 1 }
+            else { visibleCount += 1 }
         }
         let items = records.map { entry -> RegistryItem in
             guard let members = buckets[entry.id], let first = members.first else {
@@ -251,6 +266,7 @@ public enum ItemRegistry {
                 availability = .available
             }
             return RegistryItem(entry: entry, availability: availability, linkedIconCount: members.count,
+                                isLiveActivity: members.allSatisfy { DiscoveredItem.isLiveActivity(identifier: $0.identifier) },
                                 isPinnedByDiscovery: first.isPinnedSystemItem,
                                 isOmittedFromSettings: first.isOmittedFromSettings,
                                 presentationSlot: slots[entry.id])
@@ -265,22 +281,22 @@ public enum ItemRegistry {
         let saved = try saved.validated()
         guard let own = saved.entries.first(where: { $0.bundleID == organizerBundleID && $0.group == .visible }),
               let ownID = observations.compactMap(observationID).first(where: { $0 == own.id }) else { return saved }
-        let visibleIDs = Set(saved.entries(in: .visible).map(\.id))
+        let visibleIDs = Set(MenuPolicy.order(saved))
         let observed = observations.compactMap(observationID).filter { visibleIDs.contains($0) }
         guard observed.filter({ $0 == ownID }).count == 1,
               let observedIndex = observed.firstIndex(of: ownID) else { return saved }
-        let withoutOwn = saved.entries(in: .visible).filter { $0.id != ownID }
+        let withoutOwn = saved.entries.filter { $0.id != ownID }
         let before = observed.dropFirst(observedIndex + 1).first { $0 != ownID }
         let after = observed.prefix(observedIndex).last { $0 != ownID }
         let insertion = before.flatMap { neighbor in withoutOwn.firstIndex(where: { $0.id == neighbor }) }
             ?? after.flatMap { neighbor in withoutOwn.firstIndex(where: { $0.id == neighbor }).map { $0 + 1 } }
         guard let insertion else { return saved }
-        return try LayoutEditor.move(ownID, to: .visible, at: insertion, in: saved)
+        return try LayoutEditor.reorder(ownID, at: insertion, in: saved)
     }
 
     /// Draft edits retain their requested order. Read-only rows keep ordinal
     /// positions from the latest discovery, rather than becoming editable anchors.
-    /// Hidden/absent rows consume no visible slot; extra slots clamp to the end.
+    /// Only rows missing from discovery consume no slot; extra slots clamp to the end.
     /// Presentation identities and slots never enter the returned layout document.
     public static func mergingDraft(_ items: [RegistryItem], with document: LayoutDocument) -> [RegistryItem] {
         let existing = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -292,7 +308,7 @@ public enum ItemRegistry {
         }
         let readOnly = items.filter { !savedIDs.contains($0.id) }
         let visibleIndices = result.indices.filter {
-            result[$0].entry.group == .visible && result[$0].availability != .absent
+            result[$0].availability != .absent
         }
         // Compute against the unchanged editable rows so several system items
         // sharing a slot retain their observed left-to-right order.
@@ -319,29 +335,20 @@ public enum ItemRegistry {
         return result
     }
 
-    /// Third-party hiding is application-wide. Supported system items contribute
-    /// individual targets; ambiguous or unsupported observations never hide.
+
+    /// A duplicate identity blocks ambiguous ownership. Offline entries require
+    /// a validated registry record before they can be managed.
     public static func eligibleHiddenApplications(in snapshot: RegistrySnapshot) -> Set<String> {
-        let systemTargets = snapshot.items.compactMap { item -> String? in
-            guard item.entry.group == .hidden, item.canSetVisibility,
-                  let target = systemVisibilityTarget(for: item.entry) else { return nil }
-            // A system module hidden by the old assertion may still be absent
-            // from AX immediately after that assertion is released. Its exact
-            // numeric system-item target remains safe to carry into the new
-            // assertion. Process-wide system owners still require observation.
-            guard item.availability == .available || item.availability == .overflow ||
-                  (item.availability == .absent && target.hasPrefix("system-item:")) else { return nil }
-            return target
-        }
-        let groups = Dictionary(grouping: snapshot.items.filter { !$0.entry.bundleID.hasPrefix("com.apple.") }, by: { $0.entry.bundleID })
-        let applications: [String] = groups.compactMap { bundle, items -> String? in
-            guard bundle != organizerBundleID else { return nil }
-            let present = items.filter { $0.availability != .absent }
-            guard !present.isEmpty, present.allSatisfy({ $0.canSetVisibility && $0.entry.group == .hidden }) else { return nil }
-            return bundle
-        }
-        return Set(systemTargets + applications)
+        let eligible = snapshot.items.filter { $0.entry.group == .hidden && $0.canSetVisibility }
+        return Set(eligible.compactMap { item in
+            guard let key = item.entry.policyKey,
+                  !snapshot.items.contains(where:{ $0.entry.policyKey == key && $0.availability == .ambiguous })
+            else { return nil }
+            if item.availability == .absent && item.registered != true && !MenuPolicy.modules.contains(key) { return nil }
+            return key.hasPrefix("app:") ? String(key.dropFirst(4)) : key
+        })
     }
+
 }
 
 public enum LayoutEditError: Error, Equatable {
@@ -349,7 +356,7 @@ public enum LayoutEditError: Error, Equatable {
 }
 
 public enum LayoutEditor {
-    /// Translate an insertion in the settings list to the saved group's index.
+    /// Translate an insertion in the settings list to the saved layout index.
     /// The list may omit read-only system rows that still occupy saved slots.
     public static func insertionIndex(in destination: [LayoutEntry], displayedIDs: [String],
                                       precedingIDs: Set<String>) -> Int {
@@ -365,43 +372,49 @@ public enum LayoutEditor {
         return destination.count
     }
 
-    /// Insertion index refers to the destination group after moved records have
-    /// been removed. A cross-group move carries all third-party application icons.
-    public static func move(_ id: String, to group: ItemGroup, at index: Int, in document: LayoutDocument) throws -> LayoutDocument {
+    /// Change all icons owned by the same preference without relocating them.
+    public static func setVisibility(_ visibility: ItemVisibility, for id: String,
+                                     in document: LayoutDocument) throws -> LayoutDocument {
         var document = try document.validated()
         guard let selected = document.entries.first(where: { $0.id == id }) else { throw LayoutEditError.itemNotFound }
-        if ItemRegistry.isPinnedSystemPosition(selected) { throw LayoutEditError.protectedApplication }
-        if selected.bundleID == ItemRegistry.organizerBundleID && group == .hidden {
-            throw LayoutEditError.protectedApplication
+        guard let key = selected.policyKey, !ItemRegistry.isPinnedSystemPosition(selected),
+              visibility != .activity || selected.supportsActivity else { throw LayoutEditError.protectedApplication }
+        for index in document.entries.indices where document.entries[index].policyKey == key {
+            document.entries[index].group = switch visibility {
+            case .visible: .visible
+            case .hidden, .activity: .hidden
+            case .alwaysHidden: .alwaysHidden
+            }
+            document.entries[index].showWhenActive = visibility == .activity
         }
-        if selected.bundleID.hasPrefix("com.apple.") &&
-            (!selected.id.hasPrefix("system-position:") ||
-             (selected.group != group && ItemRegistry.systemVisibilityTarget(for: selected) == nil)) {
-            throw LayoutEditError.protectedApplication
-        }
-        let moved = document.entries.filter { selected.group != group && !selected.id.hasPrefix("system-position:") ? $0.bundleID == selected.bundleID : $0.id == id }
-            .map { entry -> LayoutEntry in var entry = entry; entry.group = group; return entry }
-        let movedIDs = Set(moved.map(\.id))
-        let remaining = document.entries.filter { !movedIDs.contains($0.id) }
-        var destination = remaining.filter { $0.group == group }
-        guard (0...destination.count).contains(index) else { throw LayoutEditError.invalidInsertionIndex }
-        destination.insert(contentsOf: moved, at: index)
-        let other = remaining.filter { $0.group != group }
-        document.entries = group == .visible ? destination + other : other + destination
         return try document.validated()
     }
 
-    /// Adopt a direct user reorder only when the caller is idle and its observed
-    /// order is verified. Missing slots and entries in the other group stay put.
-    public static func adoptObservedOrder(_ ids: [String], group: ItemGroup, in document: LayoutDocument) throws -> LayoutDocument {
+    /// The insertion index is in the full sequence after removing the one moved row.
+    public static func reorder(_ id: String, at index: Int, in document: LayoutDocument) throws -> LayoutDocument {
+        var document = try document.validated()
+        guard let source = document.entries.firstIndex(where: { $0.id == id }) else { throw LayoutEditError.itemNotFound }
+        let selected = document.entries.remove(at: source)
+        guard !ItemRegistry.isPinnedSystemPosition(selected),
+              !selected.bundleID.hasPrefix("com.apple.") || selected.policyKey != nil ||
+                ItemRegistry.positionOnlyKey(for: selected) != nil else {
+            throw LayoutEditError.protectedApplication
+        }
+        guard (0...document.entries.count).contains(index) else { throw LayoutEditError.invalidInsertionIndex }
+        document.entries.insert(selected, at: index)
+        return document
+    }
+
+    /// Replace only observed slots. Collapsed, offline and unverified rows stay put.
+    public static func adoptObservedOrder(_ ids: [String], in document: LayoutDocument) throws -> LayoutDocument {
         var document = try document.validated()
         guard Set(ids).count == ids.count else { throw LayoutValidationError.duplicateIdentity }
         let byID = Dictionary(uniqueKeysWithValues: document.entries.map { ($0.id, $0) })
-        guard ids.allSatisfy({ byID[$0]?.group == group }) else { throw LayoutEditError.itemNotFound }
+        guard ids.allSatisfy({ byID[$0] != nil }) else { throw LayoutEditError.itemNotFound }
         let observed = Set(ids)
         var next = 0
         document.entries = document.entries.map { entry in
-            guard entry.group == group, observed.contains(entry.id) else { return entry }
+            guard observed.contains(entry.id) else { return entry }
             defer { next += 1 }
             return byID[ids[next]]!
         }

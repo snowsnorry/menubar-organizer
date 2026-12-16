@@ -56,7 +56,7 @@ final class InventoryRecoveryPolicyTests: XCTestCase {
 
     func testClosedTargetIsTransientButSystemRejectionIsNot() {
         XCTAssertTrue(InventoryRecoveryPolicy.isTransient("targetNotRunning(app)"))
-        XCTAssertFalse(InventoryRecoveryPolicy.isTransient("activationFailed(rejected)"))
+        XCTAssertFalse(InventoryRecoveryPolicy.isTransient("protection"))
         XCTAssertFalse(InventoryRecoveryPolicy.isTransient("runtimeUnavailable"))
     }
 }

@@ -81,7 +81,7 @@ public struct RevealController: Sendable {
         }
     }
 
-    /// An explicit click can repair a released visibility assertion even when
+    /// An explicit click can request an immediate collapse even when
     /// the desired policy still says collapsed. Keep an open menu uninterrupted.
     public mutating func requestHide() -> [Effect] {
         if isMenuOpen {

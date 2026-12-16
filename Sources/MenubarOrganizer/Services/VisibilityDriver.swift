@@ -1,327 +1,223 @@
 import AppKit
-import ObjectiveC
-import OSLog
 import OrganizerCore
+import ControlBridge
 
-/// Bundle-wide private assessment adapter, validated against the runtime interface.
-/// Successful activation means the service accepted the request, not that every
-/// icon or system interaction has been independently verified.
+enum PreferenceError: Error { case unreadable, stale, unavailable, verification, locked, protection, incompatible }
+
+/// Keys and records alternate in the nested binary plist. Never construct missing records.
+struct ApplicationRegistry {
+    typealias Row = [String: Any]
+    private var rows: [Row]
+    private var indices = [String:Int]()
+    private(set) var owners = [String:String]()
+    private(set) var executables = [String:String]()
+    private(set) var flags = Preferences()
+
+    init(_ data: Data) throws {
+        guard let rows = try PropertyListSerialization.propertyList(from: data, format: nil) as? [Row],
+              !rows.isEmpty, rows.count.isMultiple(of: 2) else { throw PreferenceError.unreadable }
+        self.rows = rows
+        func bundle(_ object: Any?) -> String? { (object as? [String:[String:String]])?["bundle"]?["_0"] }
+        var relations = [String:Set<String>]()
+        var paths = [String:Set<String>]()
+        var seen = Set<String>()
+        for index in stride(from: 1, to: rows.count, by: 2) {
+            let row = rows[index]
+            guard let id = bundle(row["location"]), !id.isEmpty, bundle(rows[index-1]) == id,
+                  let number = row["isAllowed"] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID(),
+                  let children = row["menuItemLocations"] as? [Row] else { continue }
+            let key = "app:" + id
+            guard seen.insert(id).inserted else { flags[key] = nil; indices[key] = nil; continue }
+            let ids = [id] + children.compactMap(bundle)
+            guard !ids.contains(ItemRegistry.organizerBundleID), !id.hasPrefix("com.apple.") else { continue }
+            for child in ids { relations[child, default: []].insert(id) }
+            for child in children {
+                if let path = ((child["adhocBinary"] as? Row)?["_0"] as? [String:String])?["relative"] {
+                    paths[path, default: []].insert(id)
+                }
+            }
+            indices[key] = index
+            flags[key] = .flag(number.boolValue)
+        }
+        // A registered application can also have been listed as another app's
+        // helper. Keep that ambiguous child read-only. Its parent's unique
+        // registration still has its own independent switch in System Settings.
+        var denied = Set(paths.values.filter { $0.count > 1 }.flatMap { $0 })
+        for (child,parents) in relations where parents.count > 1 {
+            if parents.contains(child) { denied.insert(child) }
+            let other = parents.subtracting([child])
+            if other.count > 1 { denied.formUnion(other) }
+        }
+        for id in denied { flags["app:"+id] = nil; indices["app:"+id] = nil }
+        owners = relations.compactMapValues { $0.count == 1 ? $0.first : nil }
+        executables = paths.compactMapValues { $0.count == 1 ? $0.first : nil }
+        guard !flags.isEmpty else { throw PreferenceError.unreadable }
+    }
+
+    func updating(_ changes: Preferences) throws -> Data {
+        var result = rows
+        for (key,value) in changes {
+            guard case .flag(let enabled) = value, let index = indices[key] else { throw PreferenceError.stale }
+            result[index]["isAllowed"] = enabled
+        }
+        return try PropertyListSerialization.data(fromPropertyList: result, format: .binary, options: 0)
+    }
+}
+
+/// Swift calling convention validated only on the tested OS build.
 @MainActor
-final class VisibilityDriver {
-    enum DriverError: Error, LocalizedError, Sendable {
-        case runtimeUnavailable
-        case competingManager
-        case invalidTarget(String)
-        case targetNotRunning(String)
-        case allocationFailed
-        case activationFailed(String)
-        case activationTimedOut
-        case userActionRequired
-        case superseded
-
-        var errorDescription: String? {
-            switch self {
-            case .runtimeUnavailable: "The menu bar service is unavailable or its interface has changed."
-            case .competingManager: "Another menu bar manager is running."
-            case .invalidTarget(let bundle): "This application cannot be hidden: \(bundle)."
-            case .targetNotRunning(let bundle): "This application is not running: \(bundle)."
-            case .allocationFailed: "The menu bar visibility request could not be created."
-            case .activationFailed(let message): "The menu bar visibility request failed: \(message)"
-            case .activationTimedOut: "The menu bar service did not respond in time."
-            case .userActionRequired: "Changing an active visibility filter requires a user action."
-            case .superseded: "A newer visibility request replaced this request."
+private final class ExtraPreferences {
+    private let shared: AnyObject
+    private var methods = [String:(UnsafeMutableRawPointer, UnsafeMutableRawPointer)]()
+    init?() {
+        var version = [CChar](repeating: 0, count: 128)
+        var count = version.count
+        let prefix = "$s13ControlCenter28SystemItemMenuBarPreferencesC"
+        guard sysctlbyname("kern.osversion", &version, &count, nil, 0) == 0,
+              String(decoding: version.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self) == "26C62",
+              let lib = dlopen("/System/Library/PrivateFrameworks/ControlCenter.framework/ControlCenter", RTLD_NOW | RTLD_LOCAL),
+              let access = dlsym(lib, prefix+"6sharedACvgZ") else { return nil }
+        shared = unsafeBitCast(access,to:(@convention(thin)()->AnyObject).self)()
+        for key in ["TimeMachine","VPN"] {
+            let name = prefix + String(key.count+4) + "show" + key + "Sbv"
+            if let getter = dlsym(lib,name+"g"), let setter = dlsym(lib,name+"s") {
+                methods[key] = (getter,setter)
             }
         }
     }
+    func read(_ key: String) -> Bool? {
+        methods[key].map { getFlag($0.0, Unmanaged.passUnretained(shared).toOpaque()) }
+    }
+    func write(_ key: String, _ flag: Bool) throws {
+        guard let pair = methods[key] else { throw PreferenceError.unavailable }
+        setFlag(pair.1,flag,Unmanaged.passUnretained(shared).toOpaque())
+    }
+}
 
-    private var assessmentActive = false
-    private let legacyExtras: SystemUIServerExtras
-    private let assessmentApply: (@MainActor (Set<String>) async throws -> Void)?
-    private(set) var legacyWarnings: [VisibilityWarning] = []
-    var isActive: Bool { assessmentActive || legacyExtras.isActive }
-    var discoveryRemovedLegacyExtraIDs: Set<String> { legacyExtras.discoveryRemovedExtraIDs }
-    /// Called when an active or pending request is invalidated by a backend error.
-    var onInvalidated: (@MainActor (DriverError) -> Void)?
+enum Domain: String, CaseIterable, Codable {
+    case host, input, apps, vpn, timeMachine, positions
+    static func of(_ key: String) -> Self {
+        if key.hasPrefix("app:") { return .apps }
+        if key.hasPrefix("position:") { return .positions }
+        switch key {
+        case "Input": return .input
+        case "TimeMachine": return .timeMachine
+        case "VPN": return .vpn
+        default: return .host
+        }
+    }
+}
 
-    private var runtime: Runtime?
-    private var session: Session?
-    private var pending: CheckedContinuation<Void, Error>?
-    private var timeout: Task<Void, Never>?
-    private var requestID: UUID?
-    private var observers: [NSObjectProtocol] = []
-    private var sessionBundles: Set<String> = []
+@MainActor
+final class SystemPreferences {
+    let applications = PreferenceAccess(applications: true)
+    let positions = PreferenceAccess(applications: false)
+    private let extras = ExtraPreferences()
+    private let user = kCFPreferencesCurrentUser
+    private let machine = kCFPreferencesCurrentHost
+    private let anyHost = kCFPreferencesAnyHost
+    private let cc = "com.apple.controlcenter" as CFString
+    private let input = "com.apple.TextInputMenu" as CFString
+    private let tracked = "trackedApplications" as CFString
+    private let table = "TrailingItemPreferredPositions" as CFString
+    private(set) var registry: ApplicationRegistry?
+    private var block: Data?
+    private var weights = [String:NSNumber]()
 
-    init(legacyExtras: SystemUIServerExtras = SystemUIServerExtras(),
-         assessmentApply: (@MainActor (Set<String>) async throws -> Void)? = nil,
-         observeApplications: Bool = true) {
-        self.legacyExtras = legacyExtras
-        self.assessmentApply = assessmentApply
-        guard observeApplications else { return }
-        let observer = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
-        ) { [weak self] notification in
-            let launched = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
-            MainActor.assumeIsolated {
-                guard let self, self.isActive || self.session != nil else { return }
-                guard let launched, self.sessionBundles.contains(launched) else {
-                    // The private API cannot update an allow-list in place.
-                    // Releasing it here flashes every hidden icon and restores
-                    // legacy extras. Defer inventory changes until a user request.
-                    Logger(subsystem: "local.menubarorganizer.app", category: "visibility")
-                        .notice("Application launch observed; preserving visibility filter; bundle=\(launched ?? "unknown", privacy: .public)")
-                    return
+    private func sync(_ domain: CFString, _ host: CFString) throws {
+        guard CFPreferencesSynchronize(domain, user, host) else { throw PreferenceError.unreadable }
+    }
+    private func readValue(_ key: CFString, _ domain: CFString) throws -> Any {
+        try sync(domain, anyHost)
+        guard let value = CFPreferencesCopyValue(key,domain,user,anyHost) else { throw PreferenceError.unreadable }
+        return value
+    }
+    func read(_ domain: Domain) throws -> Preferences {
+        var result = Preferences()
+        switch domain {
+        case .apps:
+            try applications.ensureAccess(promptIfNeeded: false)
+            guard let data = try readValue(tracked,applications.domain as CFString) as? Data else { throw PreferenceError.unreadable }
+            if data != block { registry = try ApplicationRegistry(data); block = data }
+            guard let registry else { throw PreferenceError.unreadable }
+            return registry.flags
+        case .host:
+            try sync(cc,machine)
+            for key in MenuPolicy.modules {
+                let raw = CFPreferencesCopyValue(key as CFString,cc,user,machine)
+                if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                   n.doubleValue == Double(n.intValue) {
+                    result[key] = .bits(n.intValue)
+                } else if raw == nil && key == "WiFi" { result[key] = .absent }
+            }
+        case .input:
+            if let value = try readValue("visible" as CFString,input) as? Bool { result["Input"] = .flag(value) }
+        case .vpn, .timeMachine:
+            let key = domain == .vpn ? "VPN" : "TimeMachine"
+            guard let value = extras?.read(key) else { throw PreferenceError.unavailable }
+            result[key] = .flag(value)
+        case .positions:
+            try positions.ensureAccess(promptIfNeeded: false)
+            guard let table = try readValue(table,positions.domain as CFString) as? [String:NSNumber], !table.isEmpty else {
+                throw PreferenceError.unreadable
+            }
+            weights = table
+            for (key,weight) in table where weight.doubleValue.isFinite {
+                result["position:"+key] = .weight(weight.doubleValue)
+            }
+        }
+        return result
+    }
+
+    func snapshot() -> Preferences {
+        Domain.allCases.reduce(into: Preferences()) { values, domain in
+            if let part = try? read(domain) { values.merge(part) { _, latest in latest } }
+        }
+    }
+
+    /// The caller has persisted the journal. Build a patch on the latest complete domain.
+    func write(_ changes: Preferences, domain: Domain, matching before: Preferences) throws {
+        let fresh = try read(domain)
+        guard changes.keys.allSatisfy({ Domain.of($0) == domain && fresh[$0] != nil && fresh[$0] == before[$0] }) else {
+            throw PreferenceError.stale
+        }
+        switch domain {
+        case .apps:
+            guard let registry, let block else { throw PreferenceError.unavailable }
+            let data = try registry.updating(changes)
+            let name = applications.domain as CFString
+            guard try readValue(tracked,name) as? Data == block else { throw PreferenceError.stale }
+            CFPreferencesSetValue(tracked, data as CFData, name, user, anyHost)
+            try sync(name,anyHost)
+        case .positions:
+            var updated = weights
+            for (key, value) in changes {
+                guard case .weight(let n) = value, n.isFinite else { throw PreferenceError.stale }
+                updated[String(key.dropFirst("position:".count))] = NSNumber(value:n)
+            }
+            let name = positions.domain as CFString
+            guard try readValue(table,name) as? [String:NSNumber] == weights else { throw PreferenceError.stale }
+            CFPreferencesSetValue(table,updated as CFDictionary,name,user,anyHost)
+            try sync(name,anyHost)
+        case .input:
+            guard case .flag(let enabled) = changes["Input"] else { throw PreferenceError.stale }
+            CFPreferencesSetValue("visible" as CFString,NSNumber(value:enabled),input,user,anyHost)
+            try sync(input,anyHost)
+        case .host:
+            var set = [String:Int](), remove = [String]()
+            for (key,value) in changes {
+                guard MenuPolicy.mode(key,value) != nil else { throw PreferenceError.incompatible }
+                switch value {
+                case .bits(let bits): set[key] = bits
+                case .absent: remove.append(key)
+                default: throw PreferenceError.stale
                 }
             }
-        }
-        observers.append(observer)
-    }
-
-    isolated deinit {
-        invalidate(reason: nil)
-        legacyExtras.restoreBestEffort()
-        for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-    }
-
-    func setHiddenApplications(_ targets: Set<String>, intent: VisibilityRequestIntent = .automatic) async throws {
-        guard intent.permitsRelease || (!isActive && session == nil) else {
-            Logger(subsystem: "local.menubarorganizer.app", category: "visibility")
-                .notice("Automatic visibility mutation blocked; accepted filter preserved")
-            throw DriverError.userActionRequired
-        }
-        Logger(subsystem: "local.menubarorganizer.app", category: "visibility")
-            .notice("Visibility request; intent=\(String(describing: intent), privacy: .public); targets=\(targets.count, privacy: .public)")
-        let legacy = Set(targets.filter { $0.hasPrefix(ItemRegistry.legacyExtraTargetPrefix) })
-        let ids = Set(legacy.map { String($0.dropFirst(ItemRegistry.legacyExtraTargetPrefix.count)) })
-        guard ids.isSubset(of: ItemRegistry.legacyExtraBundleIDs) else {
-            throw DriverError.invalidTarget(legacy.sorted().first ?? "legacy-extra")
-        }
-        if assessmentApply == nil, !legacy.isEmpty, NSWorkspace.shared.runningApplications.contains(where: {
-            !$0.isTerminated && Self.isCompetingManager(($0.bundleIdentifier ?? "") + " " + ($0.localizedName ?? ""))
-        }) { throw DriverError.competingManager }
-        // Only assessment failures propagate to the general visibility policy.
-        // Its validated filter survives any subsequent legacy extra failure.
-        try await setAssessmentHiddenApplications(targets.subtracting(legacy))
-        legacyWarnings = []
-        do {
-            try await legacyExtras.setHidden(ids)
-        } catch {
-            if error is CancellationError { throw error }
-            let affected = ids.union(legacyExtras.removed)
-            let reason = legacyExtras.removed.isEmpty
-                ? (error as? SystemUIServerExtras.Failure)?.diagnosticCode ?? "legacyExtraInventoryFailed"
-                : "legacyExtraRecoveryFailed"
-            legacyWarnings = affected.sorted().map {
-                VisibilityWarning(target: ItemRegistry.legacyExtraTargetPrefix + $0, reason: reason)
-            }
-            Logger(subsystem: "local.menubarorganizer.app", category: "legacyExtras")
-                .error("Legacy request failed; reason=\(reason, privacy: .public); assessmentPreserved=\(self.assessmentActive, privacy: .public); targets=\(affected.sorted().joined(separator: ","), privacy: .public)")
-            // SystemUIServerExtras has already attempted uncancelled rollback.
-            // Keep any failed restoration receipts available for the next reveal.
-        }
-    }
-
-    private func setAssessmentHiddenApplications(_ targets: Set<String>) async throws {
-        try Task.checkCancellation()
-        if let assessmentApply {
-            try await assessmentApply(targets)
-            assessmentActive = !targets.isEmpty
-            return
-        }
-        guard !targets.isEmpty else { invalidate(reason: nil); return }
-        let loaded = try runtime ?? Runtime.load()
-        runtime = loaded
-        let ownBundle = Bundle.main.bundleIdentifier
-        let systemIDs = Set(targets.compactMap { target -> Int? in
-            guard target.hasPrefix("system-item:") else { return nil }
-            return Int(target.dropFirst("system-item:".count))
-        })
-        let bundles = Set(targets.filter { !$0.hasPrefix("system-item:") })
-        let permittedAppleOwners: Set<String> = [
-            "com.apple.TextInputMenuAgent", "com.apple.weather.menu", "com.apple.campo"
-        ]
-        for target in targets where target.hasPrefix("system-item:") {
-            guard let id = Int(target.dropFirst("system-item:".count)), (0...8).contains(id) else {
-                throw DriverError.invalidTarget(target)
-            }
-        }
-        for target in bundles {
-            guard target.range(of: #"\A[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z"#, options: .regularExpression) != nil,
-                  (!target.lowercased().hasPrefix("com.apple.") || permittedAppleOwners.contains(target)),
-                  target != ownBundle,
-                  !target.lowercased().hasPrefix("local.menubarorganizer."),
-                  !Self.isCompetingManager(target) else { throw DriverError.invalidTarget(target) }
-        }
-        let applications = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
-        // Avoid conflicting visibility changes while another menu bar manager is running.
-        guard !applications.contains(where: {
-            $0.bundleIdentifier != ownBundle &&
-            Self.isCompetingManager(($0.bundleIdentifier ?? "") + " " + ($0.localizedName ?? ""))
-        }) else { throw DriverError.competingManager }
-        let knownBundles = Set(applications.compactMap(\.bundleIdentifier).filter {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        })
-        guard let ownBundle, !ownBundle.isEmpty else { throw DriverError.invalidTarget("MenubarOrganizer") }
-        for target in bundles where !knownBundles.contains(target) { throw DriverError.targetNotRunning(target) }
-        let created = try loaded.makeSession(allowedBundles: knownBundles.union([ownBundle])
-            .subtracting(bundles).sorted(), hiddenSystemItems: systemIDs)
-        try Task.checkCancellation()
-        // Keep the old assertion if validation or allocation fails. Replacing
-        // it still requires a release because this private API has no update.
-        invalidate(reason: nil)
-        sessionBundles = knownBundles.union([ownBundle])
-        let id = UUID()
-        requestID = id
-        session = created
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                pending = continuation
-                guard !Task.isCancelled else {
-                    invalidate(reason: nil, completionError: CancellationError()); return
-                }
-                timeout = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                    guard let self, self.requestID == id, self.pending != nil else { return }
-                    self.invalidate(reason: .activationTimedOut)
-                }
-                created.activate { [weak self, weak created] errorText in
-                    guard let self, self.requestID == id else {
-                        created?.invalidate()
-                        return
-                    }
-                    if let errorText {
-                        self.invalidate(reason: .activationFailed(errorText))
-                    } else {
-                        Task { @MainActor [weak self] in
-                            guard let self, self.requestID == id else { created?.invalidate(); return }
-                            self.timeout?.cancel(); self.timeout = nil
-                            self.assessmentActive = true
-                            let continuation = self.pending; self.pending = nil
-                            continuation?.resume()
-                        }
-                    }
-                }
-            }
-        } onCancel: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.requestID == id, self.pending != nil else { return }
-                self.invalidate(reason: nil, completionError: CancellationError())
-            }
-        }
-        try Task.checkCancellation()
-    }
-
-    /// Invalidates only the assertion owned by this driver. No callback exists
-    /// for invalidate: return is not an independent guarantee of visual recovery.
-    /// Launch must not reconcile a partial inventory after failed recovery.
-    func recoverLegacyExtras() async throws { try await legacyExtras.restoreAll() }
-
-    func revealAll(intent: VisibilityRequestIntent) async throws { try await setHiddenApplications([], intent: intent) }
-
-    /// AppDelegate must invoke this from applicationWillTerminate even if the
-    /// settings window is closed. SIGKILL cannot execute app-level cleanup.
-    func invalidateForTermination() { invalidate(reason: nil); legacyExtras.restoreBestEffort() }
-
-    private func invalidate(reason: DriverError?, completionError: (any Error)? = nil) {
-        requestID = nil
-        sessionBundles = []
-        timeout?.cancel(); timeout = nil
-        let old = session; session = nil
-        assessmentActive = false
-        let continuation = pending; pending = nil
-        old?.invalidate()
-        continuation?.resume(throwing: completionError ?? reason ?? .superseded)
-        if let reason {
-            if old != nil { onInvalidated?(reason) }
-        }
-    }
-
-    private static func isCompetingManager(_ identity: String) -> Bool {
-        let value = identity.lowercased()
-        return ["bartender", "jordanbaird.ice", "hiddenbar", "minimalbar", "dozer", "vanilla", "menubarhider", "ibar"].contains { value.contains($0) }
-    }
-
-    // All private ABI use stays below this boundary.
-    @MainActor
-    private struct Runtime {
-        let configType: AnyClass
-        let assertionType: AnyClass
-        let configAlloc: IMP
-        let assertionAlloc: IMP
-        let configInit: IMP
-        let assertionInit: IMP
-        let activate: IMP
-        let invalidate: IMP
-
-        static func load() throws -> Runtime {
-            // Validate the actual ABI, not the OS build number. Activation below
-            // also requires an acknowledgement from the system within a timeout.
-            func method(_ type: AnyClass, _ name: String, _ encoding: String) -> IMP? {
-                guard let method = class_getInstanceMethod(type, NSSelectorFromString(name)),
-                      let actual = method_getTypeEncoding(method), String(cString: actual) == encoding else { return nil }
-                return method_getImplementation(method)
-            }
-            // Keep the image loaded for the lifetime of all ObjC objects.
-            guard dlopen("/System/Library/PrivateFrameworks/MenuBarClientCore.framework/MenuBarClientCore", RTLD_NOW | RTLD_LOCAL) != nil,
-                  let configType = NSClassFromString("MBAssessmentModeConfiguration"),
-                  let assertionType = NSClassFromString("MBAssessmentModeAssertion"),
-                  let configMeta = object_getClass(configType), let assertionMeta = object_getClass(assertionType),
-                  let configAlloc = method(configMeta, "alloc", "@16@0:8"),
-                  let assertionAlloc = method(assertionMeta, "alloc", "@16@0:8"),
-                  let configInit = method(configType, "initWithAllowedSystemItems:allowedBundleIdentifiers:", "@32@0:8@16@24"),
-                  let assertionInit = method(assertionType, "init", "@16@0:8"),
-                  let activate = method(assertionType, "activateWithConfiguration:completionHandler:", "v32@0:8@16@?24"),
-                  let invalidate = method(assertionType, "invalidate", "v16@0:8") else { throw DriverError.runtimeUnavailable }
-            return Runtime(configType: configType, assertionType: assertionType, configAlloc: configAlloc,
-                assertionAlloc: assertionAlloc, configInit: configInit, assertionInit: assertionInit,
-                activate: activate, invalidate: invalidate)
-        }
-
-        func makeSession(allowedBundles: [String], hiddenSystemItems: Set<Int>) throws -> Session {
-            typealias Allocate = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
-            typealias ConfigInit = @convention(c) (AnyObject, Selector, NSArray, NSArray) -> Unmanaged<AnyObject>?
-            typealias ObjectInit = @convention(c) (AnyObject, Selector) -> Unmanaged<AnyObject>?
-            guard let rawConfig = unsafeBitCast(configAlloc, to: Allocate.self)(configType, NSSelectorFromString("alloc")),
-                  let configuration = unsafeBitCast(configInit, to: ConfigInit.self)(rawConfig.takeUnretainedValue(),
-                    NSSelectorFromString("initWithAllowedSystemItems:allowedBundleIdentifiers:"),
-                    (0..<64).filter { !hiddenSystemItems.contains($0) }.map { NSNumber(value: $0) } as NSArray,
-                    allowedBundles as NSArray)?.takeRetainedValue(),
-                  let rawAssertion = unsafeBitCast(assertionAlloc, to: Allocate.self)(assertionType, NSSelectorFromString("alloc")),
-                  let assertion = unsafeBitCast(assertionInit, to: ObjectInit.self)(rawAssertion.takeUnretainedValue(),
-                    NSSelectorFromString("init"))?.takeRetainedValue() else { throw DriverError.allocationFailed }
-            // 0..<64 is the tested candidate's range, not an exhaustive public
-            // system-item contract. It cannot protect future/unknown items.
-            return Session(assertion: assertion, configuration: configuration, activate: activate, invalidate: invalidate)
-        }
-    }
-
-    @MainActor
-    private final class Session {
-        private let assertion: AnyObject
-        private let configuration: AnyObject
-        private let activateIMP: IMP
-        private let invalidateIMP: IMP
-
-        init(assertion: AnyObject, configuration: AnyObject, activate: IMP, invalidate: IMP) {
-            self.assertion = assertion; self.configuration = configuration
-            activateIMP = activate; invalidateIMP = invalidate
-        }
-
-        isolated deinit { invalidate() }
-
-        func activate(completion: @escaping @MainActor (String?) -> Void) {
-            typealias Completion = @convention(block) (NSError?) -> Void
-            typealias Activate = @convention(c) (AnyObject, Selector, AnyObject, Completion) -> Void
-            let callback: Completion = { error in
-                let text = error?.localizedDescription
-                DispatchQueue.main.async { completion(text) }
-            }
-            unsafeBitCast(activateIMP, to: Activate.self)(assertion,
-                NSSelectorFromString("activateWithConfiguration:completionHandler:"), configuration, callback)
-        }
-
-        func invalidate() {
-            typealias Invalidate = @convention(c) (AnyObject, Selector) -> Void
-            unsafeBitCast(invalidateIMP, to: Invalidate.self)(assertion, NSSelectorFromString("invalidate"))
+            CFPreferencesSetMultiple(set as CFDictionary,remove as CFArray,cc,user,machine)
+            try sync(cc,machine)
+        case .timeMachine,.vpn:
+            guard let extras, let (key,value) = changes.first, case .flag(let flag) = value else { throw PreferenceError.unavailable }
+            try extras.write(key,flag)
         }
     }
 }

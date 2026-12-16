@@ -16,15 +16,16 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: returned), ["org.app"])
     }
 
-    func testOrganizerCanBeReorderedButCannotBeHidden() throws {
+    func testOrganizerCanMoveWithinAlwaysShowButCannotBeHidden() throws {
         let organizer = item(ItemRegistry.organizerBundleID)
         let snapshot = try ItemRegistry.reconcile([item("org.other"), organizer], with: LayoutDocument())
         let own = try XCTUnwrap(snapshot.items.first { $0.entry.bundleID == ItemRegistry.organizerBundleID })
         XCTAssertTrue(own.canReorder)
         XCTAssertFalse(own.canSetVisibility)
-        let reordered = try LayoutEditor.move(own.id, to: .visible, at: 0, in: snapshot.layout)
+        let reordered = try LayoutEditor.reorder(own.id, at: 0, in: snapshot.layout)
         XCTAssertEqual(reordered.entries.first?.id, own.id)
-        XCTAssertThrowsError(try LayoutEditor.move(own.id, to: .hidden, at: 0, in: reordered))
+        XCTAssertThrowsError(try LayoutEditor.setVisibility(.hidden, for: own.id, in: reordered))
+        XCTAssertThrowsError(try LayoutEditor.setVisibility(.alwaysHidden, for: own.id, in: reordered))
 
         let old = LayoutDocument(entries: [LayoutEntry(id: own.id, bundleID: ItemRegistry.organizerBundleID,
             name: "Menubar Organizer", group: .hidden)])
@@ -40,8 +41,7 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertEqual(discovered.layout.entries.map(\.bundleID),
                        ["org.first", ItemRegistry.organizerBundleID, "org.last"])
 
-        let savedAtEnd = try LayoutEditor.move(discovered.items[1].id, to: .visible, at: 2,
-                                               in: discovered.layout)
+        let savedAtEnd = try LayoutEditor.reorder(discovered.items[1].id, at: 2, in: discovered.layout)
         let restored = try ItemRegistry.adoptingObservedOrganizerPosition(observations, in: savedAtEnd)
         XCTAssertEqual(restored.entries.map(\.bundleID),
                        ["org.first", ItemRegistry.organizerBundleID, "org.last"])
@@ -61,14 +61,14 @@ final class ItemRegistryTests: XCTestCase {
 
     func testAmbiguousSiblingKeepsWholeApplicationVisible() throws {
         var snapshot = try ItemRegistry.reconcile([item("org.app", "one"), item("org.app", "two"), item("org.app", "two")], with: LayoutDocument())
-        snapshot.layout = try LayoutEditor.move(snapshot.items[0].id, to: .hidden, at: 0, in: snapshot.layout)
+        snapshot.layout = try LayoutEditor.setVisibility(.hidden, for: snapshot.items[0].id, in: snapshot.layout)
         snapshot = try ItemRegistry.reconcile([item("org.app", "one"), item("org.app", "two"), item("org.app", "two")], with: snapshot.layout)
         XCTAssertTrue(ItemRegistry.eligibleHiddenApplications(in: snapshot).isEmpty)
     }
 
     func testOverflowDisablesReorderButPreservesVisibilityPreference() throws {
         let original = try ItemRegistry.reconcile([item()], with: LayoutDocument())
-        let hidden = try LayoutEditor.move(original.items[0].id, to: .hidden, at: 0, in: original.layout)
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: original.items[0].id, in: original.layout)
         let overflow = try ItemRegistry.reconcile([item(accessible: false)], with: hidden)
         XCTAssertEqual(overflow.items[0].availability, .overflow)
         XCTAssertFalse(overflow.items[0].canReorder)
@@ -88,21 +88,21 @@ final class ItemRegistryTests: XCTestCase {
 
     func testCrossGroupMoveCarriesAllLinkedApplicationIconsAndReorderDoesNot() throws {
         let snapshot = try ItemRegistry.reconcile([item("org.app", "a"), item("org.other"), item("org.app", "b")], with: LayoutDocument())
-        let hidden = try LayoutEditor.move(snapshot.items[2].id, to: .hidden, at: 0, in: snapshot.layout)
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: snapshot.items[2].id, in: snapshot.layout)
         XCTAssertEqual(hidden.entries(in: .hidden).map(\.id), [snapshot.items[0].id, snapshot.items[2].id])
         XCTAssertEqual(hidden.entries(in: .visible).map(\.bundleID), ["org.other"])
-        let reordered = try LayoutEditor.move(snapshot.items[2].id, to: .hidden, at: 0, in: hidden)
+        let reordered = try LayoutEditor.reorder(snapshot.items[2].id, at: 0, in: hidden)
         XCTAssertEqual(reordered.entries(in: .hidden).map(\.id), [snapshot.items[2].id, snapshot.items[0].id])
-        XCTAssertThrowsError(try LayoutEditor.move(snapshot.items[2].id, to: .visible, at: 8, in: hidden))
+        XCTAssertThrowsError(try LayoutEditor.reorder(snapshot.items[2].id, at: 8, in: hidden))
     }
 
     func testDirectUserOrderCanBeAdoptedWithoutMovingAbsentSlots() throws {
         let document = LayoutDocument(entries: ["a", "missing", "b"].map {
             LayoutEntry(id: $0, bundleID: "org.\($0)", name: $0)
         })
-        let adopted = try LayoutEditor.adoptObservedOrder(["b", "a"], group: .visible, in: document)
+        let adopted = try LayoutEditor.adoptObservedOrder(["b", "a"], in: document)
         XCTAssertEqual(adopted.entries.map(\.id), ["b", "missing", "a"])
-        XCTAssertThrowsError(try LayoutEditor.adoptObservedOrder(["b", "b"], group: .visible, in: document))
+        XCTAssertThrowsError(try LayoutEditor.adoptObservedOrder(["b", "b"], in: document))
     }
 
     func testSettingsInsertionUsesDisplayedNeighborAcrossReadOnlySavedRows() {
@@ -161,13 +161,13 @@ final class ItemRegistryTests: XCTestCase {
             DiscoveredItem(bundleID: "com.apple.controlcenter", identifier: nil, name: "Clock", presentationID: "clock"),
             DiscoveredItem(bundleID: "com.apple.controlcenter", identifier: nil, name: "Battery", presentationID: "battery")]
         let snapshot = try ItemRegistry.reconcile(observations, with: LayoutDocument())
-        let reordered = try LayoutEditor.move("app:org.b", to: .visible, at: 0, in: snapshot.layout)
+        let reordered = try LayoutEditor.reorder("app:org.b", at: 0, in: snapshot.layout)
         let merged = ItemRegistry.mergingDraft(snapshot.items, with: reordered)
         XCTAssertEqual(merged.map(\.entry.name), ["org.b", "Wi-Fi", "org.a", "Clock", "Battery"])
         XCTAssertEqual(ItemRegistry.mergingDraft(merged, with: reordered), merged)
-        let hidden = try LayoutEditor.move("app:org.b", to: .hidden, at: 0, in: reordered)
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: "app:org.b", in: reordered)
         let hiddenRows = ItemRegistry.mergingDraft(merged, with: hidden)
-        XCTAssertEqual(hiddenRows.filter { $0.entry.group == .visible }.map(\.entry.name), ["org.a", "Wi-Fi", "Clock", "Battery"])
+        XCTAssertEqual(hiddenRows.filter { $0.entry.group == .visible }.map(\.entry.name), ["Wi-Fi", "org.a", "Clock", "Battery"])
         XCTAssertEqual(ItemRegistry.mergingDraft(hiddenRows, with: snapshot.layout).map(\.entry.name),
                        ["org.a", "Wi-Fi", "org.b", "Clock", "Battery"])
     }
@@ -201,15 +201,15 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertEqual(snapshot.layout.entries.map(\.name), ["org.razer", "Input Sources", "org.next"])
         XCTAssertTrue(snapshot.items[1].canReorder)
         XCTAssertTrue(snapshot.items[1].canSetVisibility)
-        let movedRazer = try LayoutEditor.move("app:org.razer", to: .visible, at: 2, in: snapshot.layout)
+        let movedRazer = try LayoutEditor.reorder("app:org.razer", at: 2, in: snapshot.layout)
         XCTAssertEqual(ItemRegistry.mergingDraft(snapshot.items, with: movedRazer).map(\.entry.name),
                        ["Input Sources", "org.next", "org.razer"])
-        let movedSystem = try LayoutEditor.move(snapshot.items[1].id, to: .visible, at: 2, in: snapshot.layout)
+        let movedSystem = try LayoutEditor.reorder(snapshot.items[1].id, at: 2, in: snapshot.layout)
         XCTAssertEqual(movedSystem.entries.map(\.name), ["org.razer", "org.next", "Input Sources"])
-        let hiddenSystem = try LayoutEditor.move(snapshot.items[1].id, to: .hidden, at: 0, in: snapshot.layout)
+        let hiddenSystem = try LayoutEditor.setVisibility(.hidden, for: snapshot.items[1].id, in: snapshot.layout)
         XCTAssertEqual(hiddenSystem.entries(in: .hidden).map(\.id), [snapshot.items[1].id])
         XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: try ItemRegistry.reconcile([input], with: hiddenSystem)),
-                       ["com.apple.TextInputMenuAgent"])
+                       ["Input"])
         var restarted = input
         restarted.presentationID = "new-process:0"
         let refreshed = try ItemRegistry.reconcile([item("org.razer"), item("org.next"), restarted], with: movedSystem)
@@ -223,10 +223,10 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertEqual(initial.items[0].id, ItemRegistry.timeMachinePositionID)
         XCTAssertTrue(initial.items[0].canReorder)
         XCTAssertTrue(initial.items[0].canSetVisibility)
-        let hidden = try LayoutEditor.move(ItemRegistry.timeMachinePositionID, to: .hidden, at: 0, in: initial.layout)
-        XCTAssertEqual(ItemRegistry.systemVisibilityTarget(for: hidden.entries[0]), "legacy-extra:com.apple.menuextra.TimeMachine")
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: ItemRegistry.timeMachinePositionID, in: initial.layout)
+        XCTAssertEqual(ItemRegistry.systemVisibilityTarget(for: hidden.entries[0]), "TimeMachine")
         XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: try ItemRegistry.reconcile([timeMachine], with: hidden)),
-                       ["legacy-extra:com.apple.menuextra.TimeMachine"])
+                       ["TimeMachine"])
         let disappeared = try ItemRegistry.reconcile([], with: hidden)
         XCTAssertEqual(disappeared.items[0].availability, .absent)
         XCTAssertTrue(disappeared.items[0].canSetVisibility)
@@ -249,13 +249,13 @@ final class ItemRegistryTests: XCTestCase {
         let targets = [("Battery", 0), ("Bluetooth", 1), ("Displays", 3),
                        ("KeyboardBrightness", 4), ("Sound", 5), ("WiFi", 6),
                        ("ScreenMirroring", 7)]
-        for (name, index) in targets {
+        for (name, _) in targets {
             let entry = LayoutEntry(id: "system-position:module:\(name)", bundleID: "com.apple.controlcenter", name: name)
-            XCTAssertEqual(ItemRegistry.systemVisibilityTarget(for: entry), "system-item:\(index)")
+            XCTAssertEqual(ItemRegistry.systemVisibilityTarget(for: entry), name == "Displays" ? "Display" : name)
             XCTAssertNil(ItemRegistry.systemVisibilityTarget(for: LayoutEntry(id: entry.id,
                 bundleID: "com.apple.systemuiserver", name: name)))
         }
-        XCTAssertNil(ItemRegistry.systemVisibilityTarget(for: LayoutEntry(
+        XCTAssertNotNil(ItemRegistry.systemVisibilityTarget(for: LayoutEntry(
             id: "system-position:module:FocusModes", bundleID: "com.apple.controlcenter", name: "Focus")))
         for name in ["Clock", "BentoBox-0"] {
             XCTAssertNil(ItemRegistry.systemVisibilityTarget(for: LayoutEntry(
@@ -269,19 +269,19 @@ final class ItemRegistryTests: XCTestCase {
         let focus = DiscoveredItem(bundleID: "com.apple.controlcenter", identifier: nil,
             name: "Focus", positionTableKey: "module:FocusModes")
         let initial = try ItemRegistry.reconcile([battery, clock, focus], with: LayoutDocument())
-        XCTAssertEqual(initial.items.map(\.canSetVisibility), [true, false, false])
+        XCTAssertEqual(initial.items.map(\.canSetVisibility), [true, false, true])
         XCTAssertFalse(initial.items[1].canReorder)
         XCTAssertTrue(initial.items[1].isPinnedSystemItem)
-        let hidden = try LayoutEditor.move("system-position:module:Battery", to: .hidden, at: 0, in: initial.layout)
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: "system-position:module:Battery", in: initial.layout)
         XCTAssertEqual(hidden.entries(in: .hidden).map(\.id), ["system-position:module:Battery"])
         XCTAssertEqual(hidden.entries(in: .visible).map(\.id),
                        ["system-position:module:Clock", "system-position:module:FocusModes"])
         XCTAssertNoThrow(try hidden.validated())
         let refreshed = try ItemRegistry.reconcile([battery, clock, focus], with: hidden)
-        XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: refreshed), ["system-item:0"])
-        XCTAssertThrowsError(try LayoutEditor.move("system-position:module:FocusModes", to: .hidden, at: 1, in: hidden))
-        XCTAssertThrowsError(try LayoutEditor.move("system-position:module:Clock", to: .hidden, at: 1, in: hidden))
-        XCTAssertThrowsError(try LayoutEditor.move("system-position:module:Clock", to: .visible, at: 0, in: hidden))
+        XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: refreshed), ["Battery"])
+        XCTAssertNoThrow(try LayoutEditor.setVisibility(.hidden, for: "system-position:module:FocusModes", in: hidden))
+        XCTAssertThrowsError(try LayoutEditor.setVisibility(.hidden, for: "system-position:module:Clock", in: hidden))
+        XCTAssertThrowsError(try LayoutEditor.reorder("system-position:module:Clock", at: 0, in: hidden))
     }
 
     func testSystemItemsDisabledOutsideTheAppLeaveVisibleListButKeepSavedPositions() throws {
@@ -298,7 +298,7 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertFalse(restored.items.contains(where: \.isUnavailableVisibleSystemItem))
         XCTAssertEqual(restored.items.map(\.id), initial.items.map(\.id))
 
-        let hidden = try LayoutEditor.move(initial.items[0].id, to: .hidden, at: 0, in: initial.layout)
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: initial.items[0].id, in: initial.layout)
         let hiddenMissing = try ItemRegistry.reconcile([], with: hidden)
         XCTAssertFalse(try XCTUnwrap(hiddenMissing.items.first { $0.id == initial.items[0].id })
             .isUnavailableVisibleSystemItem)
@@ -326,7 +326,7 @@ final class ItemRegistryTests: XCTestCase {
             DiscoveredItem(bundleID: "us.zoom.xos", identifier: nil, name: "Zoom")
         ], with: saved)
         XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: snapshot),
-                       ["system-item:1", "system-item:4", "us.zoom.xos"])
+                       ["Bluetooth", "KeyboardBrightness", "us.zoom.xos"])
     }
 
     func testPinnedSystemItemsStayOutOfEditableRowsAndRecoverOldLayouts() throws {
@@ -336,13 +336,89 @@ final class ItemRegistryTests: XCTestCase {
             name: "Control Center", presentationID: "control-center", isPinnedSystemItem: true)
         let snapshot = try ItemRegistry.reconcile([clock, controlCenter], with: LayoutDocument())
         XCTAssertTrue(snapshot.items.allSatisfy(\.isPinnedSystemItem))
-        XCTAssertTrue(snapshot.items.allSatisfy { !$0.canReorder && !$0.canSetVisibility })
+        let mixed = try ItemRegistry.reconcile([clock, item("org.a"), controlCenter, item("org.b")],
+                                                with: LayoutDocument())
+        XCTAssertEqual(ItemRegistry.settingsRows(mixed.items).map(\.displayName),
+                       ["org.a", "org.b", "Control Center", "Clock"])
+        XCTAssertTrue(snapshot.items.filter(\.isUnsupportedInSettings).allSatisfy { !$0.canReorder && !$0.canSetVisibility })
         XCTAssertEqual(snapshot.layout.entries.map(\.id), ["system-position:module:Clock"])
 
         let old = LayoutDocument(entries: [LayoutEntry(id: "system-position:module:Clock",
             bundleID: "com.apple.MenuBarAgent", name: "Clock", group: .hidden)])
         let recovered = try ItemRegistry.recoveringUnsupportedVisibility(in: old)
         XCTAssertEqual(recovered.entries[0].group, .visible)
+    }
+
+    func testWeatherCanMoveWithVerifiedPositionButNeverChangesVisibility() throws {
+        let weather = DiscoveredItem(bundleID: "com.apple.weather.menu", identifier: nil, name: "Weather",
+                                     positionTableKey: ItemRegistry.weatherPositionKey)
+        let snapshot = try ItemRegistry.reconcile([item("org.first"), weather, item("org.last")], with: LayoutDocument())
+        var row = snapshot.items[1]
+        row.registered = false
+        XCTAssertFalse(row.canReorder)
+        row.hasVerifiedPosition = true
+        XCTAssertTrue(row.canReorder)
+        XCTAssertFalse(row.canSetVisibility)
+        XCTAssertTrue(row.visibilityChoices.isEmpty)
+        XCTAssertNil(row.entry.policyKey)
+        XCTAssertThrowsError(try LayoutEditor.setVisibility(.hidden, for: row.id, in: snapshot.layout))
+        let moved = try LayoutEditor.reorder(row.id, at: 2, in: snapshot.layout)
+        XCTAssertEqual(MenuPolicy.order(moved), ["app:org.first", "app:org.last", row.id])
+        let hidden = try LayoutEditor.setVisibility(.alwaysHidden, for: "app:org.last", in: moved)
+        XCTAssertEqual(MenuPolicy.order(hidden), ["app:org.first", row.id])
+        let rearranged = try LayoutEditor.adoptObservedOrder([row.id, "app:org.first"], in: hidden)
+        XCTAssertEqual(rearranged.entries.map(\.id), [row.id, "app:org.last", "app:org.first"])
+        for availability in [ItemAvailability.absent, .ambiguous, .unsupported, .overflow] {
+            row.availability = availability
+            XCTAssertFalse(row.canReorder)
+        }
+    }
+
+    func testUnverifiedSystemIdentitiesCannotUseWeatherPosition() throws {
+        for (bundle, key) in [
+            ("com.apple.campo", ItemRegistry.weatherPositionKey),
+            ("com.apple.weather.menu", "status:com.apple.weather.menu::Weather"),
+            ("com.apple.campo", "status:com.apple.campo::Item-0")
+        ] {
+            let item = DiscoveredItem(bundleID: bundle, identifier: nil, name: "Weather", positionTableKey: key)
+            let snapshot = try ItemRegistry.reconcile([item], with: LayoutDocument())
+            var row = try XCTUnwrap(snapshot.items.first)
+            row.hasVerifiedPosition = true
+            XCTAssertFalse(row.canReorder)
+            XCTAssertFalse(row.canSetVisibility)
+            XCTAssertTrue(MenuPolicy.order(snapshot.layout).isEmpty)
+            XCTAssertThrowsError(try LayoutEditor.reorder(row.id, at: 0, in: snapshot.layout))
+        }
+    }
+
+    func testAccessibilityLiveActivityHasNoPositionOrVisibilitySwitch() throws {
+        let activity = DiscoveredItem(bundleID: "com.apple.MenuBarAgent",
+            identifier: "live-activity-pill-com.apple.accessibility.AXVisualSupportAgent",
+            name: "Accessibility", isSupported: false, systemServiceID: "accessibility")
+        let snapshot = try ItemRegistry.reconcile([activity], with: LayoutDocument())
+        let row = try XCTUnwrap(snapshot.items.first)
+        XCTAssertTrue(row.isLiveActivity)
+        XCTAssertTrue(ItemRegistry.settingsRows(snapshot.items).isEmpty)
+        XCTAssertFalse(row.canReorder)
+        XCTAssertFalse(row.canSetVisibility)
+        XCTAssertTrue(snapshot.layout.entries.isEmpty)
+    }
+
+    func testSettingsOmitLiveActivitiesRegardlessOfNameAndKeepRegularIcons() throws {
+        let activity = DiscoveredItem(bundleID: "com.apple.MenuBarAgent",
+            identifier: "live-activity-pill-org.example.delivery", name: "Delivery",
+            isSupported: false, presentationID: "123:1")
+        let timer = DiscoveredItem(bundleID: "com.apple.controlcenter",
+            identifier: "live-activity-pill-com.apple.timer", name: "Timer",
+            isSupported: false, systemServiceID: "timer")
+        let clock = DiscoveredItem(bundleID: "com.apple.MenuBarAgent",
+            identifier: "Clock", name: "Clock", positionTableKey: "module:Clock")
+        let regular = DiscoveredItem(bundleID: "org.example.delivery", identifier: "delivery", name: "Delivery")
+        let base = try ItemRegistry.reconcile([regular, clock], with: LayoutDocument())
+        let snapshot = try ItemRegistry.reconcile([activity, regular, timer, clock], with: base.layout)
+        XCTAssertEqual(snapshot.items.filter(\.isLiveActivity).count, 2)
+        XCTAssertEqual(ItemRegistry.settingsRows(snapshot.items), ItemRegistry.settingsRows(base.items))
+        XCTAssertEqual(snapshot.layout, base.layout)
     }
 
     func testSingleIconOwnersRequireTheirExactPositionIdentity() throws {
@@ -354,9 +430,13 @@ final class ItemRegistryTests: XCTestCase {
         for (bundle, key) in owners {
             let item = DiscoveredItem(bundleID: bundle, identifier: nil, name: bundle, positionTableKey: key)
             let snapshot = try ItemRegistry.reconcile([item], with: LayoutDocument())
+            if bundle != "com.apple.TextInputMenuAgent" {
+                XCTAssertFalse(snapshot.items[0].canSetVisibility)
+                continue
+            }
             XCTAssertTrue(snapshot.items[0].canSetVisibility)
-            let hidden = try LayoutEditor.move(snapshot.items[0].id, to: .hidden, at: 0, in: snapshot.layout)
-            XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: try ItemRegistry.reconcile([item], with: hidden)), [bundle])
+            let hidden = try LayoutEditor.setVisibility(.hidden, for: snapshot.items[0].id, in: snapshot.layout)
+            XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in: try ItemRegistry.reconcile([item], with: hidden)), ["Input"])
             XCTAssertNil(ItemRegistry.systemVisibilityTarget(for: LayoutEntry(
                 id: "system-position:status:\(bundle)::Other", bundleID: bundle, name: "Other")))
         }
@@ -374,12 +454,12 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertTrue(snapshot.items[0].canSetVisibility)
         XCTAssertTrue(snapshot.items[1].canReorder)
         XCTAssertTrue(snapshot.items[1].canSetVisibility)
-        let hidden = try LayoutEditor.move(ItemRegistry.timeMachinePositionID, to: .hidden, at: 0, in: snapshot.layout)
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: ItemRegistry.timeMachinePositionID, in: snapshot.layout)
         XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in:
-            try ItemRegistry.reconcile([vpn, timeMachine], with: hidden)), ["legacy-extra:com.apple.menuextra.TimeMachine"])
-        let vpnHidden = try LayoutEditor.move(ItemRegistry.vpnPositionID, to: .hidden, at: 0, in: snapshot.layout)
+            try ItemRegistry.reconcile([vpn, timeMachine], with: hidden)), ["TimeMachine"])
+        let vpnHidden = try LayoutEditor.setVisibility(.hidden, for: ItemRegistry.vpnPositionID, in: snapshot.layout)
         XCTAssertEqual(ItemRegistry.eligibleHiddenApplications(in:
-            try ItemRegistry.reconcile([vpn, timeMachine], with: vpnHidden)), ["legacy-extra:com.apple.menuextra.vpn"])
+            try ItemRegistry.reconcile([vpn, timeMachine], with: vpnHidden)), ["VPN"])
         let ambiguous = try ItemRegistry.reconcile([vpn, vpn, timeMachine], with: vpnHidden)
         XCTAssertTrue(ItemRegistry.eligibleHiddenApplications(in: ambiguous).isEmpty)
     }
@@ -404,8 +484,8 @@ final class ItemRegistryTests: XCTestCase {
         let snapshot = try ItemRegistry.reconcile([focus, airDrop, user, vpn, unknown], with: saved)
         XCTAssertEqual(snapshot.layout, saved)
         XCTAssertEqual(Set(snapshot.items.filter(\.isUnsupportedInSettings).map(\.entry.name)),
-                       ["Focus", "AirDrop", "User", "VPN", "Unknown"])
-        XCTAssertTrue(snapshot.items.allSatisfy { !$0.canReorder && !$0.canSetVisibility })
+                       ["AirDrop", "User", "VPN", "Unknown"])
+        XCTAssertTrue(snapshot.items.filter(\.isUnsupportedInSettings).allSatisfy { !$0.canReorder && !$0.canSetVisibility })
         XCTAssertEqual(snapshot.layout.entries.count, 2)
     }
 
@@ -449,27 +529,27 @@ final class ItemRegistryTests: XCTestCase {
         }
     }
 
-    func testSavedUnsupportedFocusRemainsListedWhenTemporarilyAbsent() throws {
+    func testSavedFocusRemainsListedWhenTemporarilyAbsent() throws {
         let hiddenFocus = LayoutEntry(id: "system-position:module:FocusModes",
             bundleID: "com.apple.MenuBarAgent", name: "Focus", group: .hidden)
         let snapshot = try ItemRegistry.reconcile([], with: LayoutDocument(entries: [hiddenFocus]))
-        XCTAssertEqual(snapshot.layout.entries[0].group, .visible)
+        XCTAssertEqual(snapshot.layout.entries[0].group, .hidden)
         XCTAssertEqual(snapshot.items[0].availability, .absent)
-        XCTAssertTrue(snapshot.items[0].isUnsupportedInSettings)
+        XCTAssertFalse(snapshot.items[0].isUnsupportedInSettings)
         XCTAssertFalse(snapshot.items[0].canReorder)
-        XCTAssertFalse(snapshot.items[0].canSetVisibility)
+        XCTAssertTrue(snapshot.items[0].canSetVisibility)
     }
 
-    func testObservedFocusMergesWithSavedUnsupportedRow() throws {
+    func testObservedFocusMergesWithSavedRow() throws {
         let saved = LayoutDocument(entries: [LayoutEntry(
             id: "system-position:module:FocusModes", bundleID: "com.apple.MenuBarAgent", name: "Focus")])
         let observed = DiscoveredItem(bundleID: "com.apple.MenuBarAgent", identifier: nil,
             name: "Focus", presentationID: "123:1", positionTableKey: "module:FocusModes")
         let snapshot = try ItemRegistry.reconcile([observed], with: saved)
         XCTAssertEqual(snapshot.items.map(\.id), ["system-position:module:FocusModes"])
-        XCTAssertTrue(snapshot.items[0].isUnsupportedInSettings)
-        XCTAssertFalse(snapshot.items[0].canReorder)
-        XCTAssertFalse(snapshot.items[0].canSetVisibility)
+        XCTAssertFalse(snapshot.items[0].isUnsupportedInSettings)
+        XCTAssertTrue(snapshot.items[0].canReorder)
+        XCTAssertTrue(snapshot.items[0].canSetVisibility)
     }
 
     func testReadOnlyModulesStayListedAcrossExpandedAndCollapsedSnapshots() throws {

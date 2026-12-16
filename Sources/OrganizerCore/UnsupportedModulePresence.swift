@@ -1,7 +1,7 @@
 /// Supplies stable rows for known read-only system modules even before macOS
 /// exposes their menu bar items.
 public struct UnsupportedModulePresence: Sendable {
-    public static let keys = ["module:AudioVideoModule", "module:AirDrop", "module:UserSwitcher"]
+    public static let keys = ["module:AudioVideoModule"]
 
     public init() {}
 

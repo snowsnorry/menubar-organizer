@@ -3,6 +3,7 @@ import Foundation
 public enum LayoutLoadStatus: Equatable, Sendable {
     case missing
     case loaded
+    case migrated(backupURL: URL)
     case recoveredCorruption(backupURL: URL)
 }
 
@@ -30,13 +31,28 @@ public struct LayoutStore: Sendable {
                 return LayoutLoadResult(document: LayoutDocument(), status: .missing)
             }
             if let document = try decodeCurrent(data) {
+                if document.version < LayoutDocument.currentVersion {
+                    let backup = try preserve(data, label: "v\(document.version)")
+                    var next = document
+                    next.version = LayoutDocument.currentVersion
+                    // Preserve the expanded bar users saw before ordering became global.
+                    next.entries = document.entries(in: .hidden) + document.entries(in: .visible)
+                        + document.entries(in: .alwaysHidden)
+                    if document.version == 1 {
+                        for i in next.entries.indices where next.entries[i].policyKey != nil {
+                            next.entries[i].pendingImport = true
+                        }
+                    }
+                    try write(next.validated())
+                    guard try decodeCurrent(Data(contentsOf: url)) == next else { throw LayoutStoreError.cannotCreateFile }
+                    return LayoutLoadResult(document: next, status: .migrated(backupURL: backup))
+                }
                 try secureDirectory()
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
                 return LayoutLoadResult(document: document, status: .loaded)
             }
             let backup = try preserve(data)
             let document = LayoutDocument()
-            try write(document)
             return LayoutLoadResult(document: document, status: .recoveredCorruption(backupURL: backup))
         }
     }
@@ -44,8 +60,10 @@ public struct LayoutStore: Sendable {
     public func save(_ document: LayoutDocument) throws {
         try Self.lock.withLock {
             _ = try document.validated()
-            if let original = try existingData(), try decodeCurrent(original) == nil {
-                _ = try preserve(original)
+            if let original = try existingData() {
+                guard let existing = try decodeCurrent(original), existing.version == LayoutDocument.currentVersion else {
+                    throw LayoutStoreError.cannotCreateFile
+                }
             }
             try write(document)
         }
@@ -65,14 +83,21 @@ public struct LayoutStore: Sendable {
     }
 
     /// Inspect the version independently, so a future document with different fields is never
-    /// mistaken for corrupt current data and replaced. There is no historical product schema.
+    /// mistaken for corrupt current data and replaced. Only known legacy versions can migrate.
     private func decodeCurrent(_ data: Data) throws -> LayoutDocument? {
         struct Version: Decodable { let version: Int }
         if let version = try? JSONDecoder().decode(Version.self, from: data),
-           version.version != LayoutDocument.currentVersion {
+           !(1...LayoutDocument.currentVersion).contains(version.version) {
             throw LayoutValidationError.unsupportedVersion(version.version)
         }
         guard let document = try? JSONDecoder().decode(LayoutDocument.self, from: data) else { return nil }
+        if document.version < LayoutDocument.currentVersion {
+            var candidate = document
+            candidate.version = LayoutDocument.currentVersion
+            guard document.version != 1 || candidate.entries.allSatisfy({ $0.group != .alwaysHidden && !$0.showWhenActive && $0.ownerID == nil }),
+                  (try? candidate.validated()) != nil else { return nil }
+            return document
+        }
         return try? document.validated()
     }
 
@@ -87,10 +112,10 @@ public struct LayoutStore: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
     }
 
-    private func preserve(_ data: Data) throws -> URL {
+    private func preserve(_ data: Data, label: String = "corrupt") throws -> URL {
         try secureDirectory()
         let backup = url.deletingLastPathComponent()
-            .appendingPathComponent("\(url.lastPathComponent).corrupt-\(UUID().uuidString).backup")
+            .appendingPathComponent("\(url.lastPathComponent).\(label)-\(UUID().uuidString).backup")
         try privateFile(data, at: backup)
         return backup
     }

@@ -2,61 +2,50 @@ import XCTest
 @testable import OrganizerCore
 
 final class VisibilityRefreshPolicyTests: XCTestCase {
-    private let hidden = LayoutEntry(id: "app:org.hidden", bundleID: "org.hidden", name: "Hidden", group: .hidden)
-
-    func testKeepsAssertionWhenHiddenIdentityIsAbsentDespiteOtherLayoutChanges() throws {
-        let applied = LayoutDocument(entries: [hidden, .init(id: "app:org.visible", bundleID: "org.visible", name: "Visible")])
-        let current = LayoutDocument(entries: [.init(id: "app:org.visible", bundleID: "org.visible", name: "Renamed"), hidden], hideDelay: 10)
-        let snapshot = try ItemRegistry.reconcile([.init(bundleID: "org.visible", identifier: nil, name: "Renamed")], with: current)
-        XCTAssertTrue(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: applied, current: current, snapshot: snapshot))
+    func testCrashWindowsAndConflicts() throws {
+        let baseline: Preferences = ["WiFi":.absent,"Sound":.bits(16),"app:owner":.flag(true),"position:one":.weight(123.25)]
+        let writes: Preferences = ["WiFi":.bits(8),"Sound":.bits(24),"app:owner":.flag(false),"position:one":.weight(123.75)]
+        var j = RecoveryJournal()
+        try j.prepare(writes,current:baseline)
+        let bytes = try JSONEncoder().encode(j)
+        var replay = try JSONDecoder().decode(RecoveryJournal.self,from:bytes)
+        XCTAssertTrue(replay.restoration(baseline).isEmpty)
+        XCTAssertEqual(replay.restoration(writes),baseline)
+        var changed = writes
+        changed["Sound"] = .bits(0)
+        changed["position:one"] = .weight(100)
+        changed["WiFi"] = nil
+        replay.reconcile(changed)
+        XCTAssertEqual(replay.restoration(changed),["app:owner":.flag(true)])
+        XCTAssertEqual(replay.external,["Sound":.bits(0)])
+        replay.reconcile(["app:owner":.flag(true)])
+        XCTAssertEqual(Set(replay.records.keys),["WiFi"])
+        XCTAssertEqual(replay.restoration(writes),["WiFi":.absent])
+        replay.reconcile(baseline)
+        XCTAssertTrue(replay.records.isEmpty)
     }
 
-    func testReappearingRowPreservesAssertionButChangedHiddenIdentityRequiresApply() throws {
-        let applied = LayoutDocument(entries: [hidden])
-        let visible = try ItemRegistry.reconcile([.init(bundleID: "org.hidden", identifier: nil, name: "Hidden")], with: applied)
-        XCTAssertTrue(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: applied, current: applied, snapshot: visible))
-
-        let changed = LayoutDocument(entries: [.init(id: hidden.id, bundleID: hidden.bundleID, name: hidden.name)])
-        let absent = try ItemRegistry.reconcile([], with: changed)
-        XCTAssertFalse(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: applied, current: changed, snapshot: absent))
+    func testExitIsNotAUserEnableOnNextLaunch() throws {
+        let baseline: Preferences = ["app:test":.flag(true),"Bluetooth":.bits(18),"position:one":.weight(123)]
+        let changed: Preferences = ["app:test":.flag(false),"Bluetooth":.bits(24),"position:one":.weight(456)]
+        var j = RecoveryJournal()
+        try j.prepare(changed,current:baseline)
+        j.reconcile(changed)
+        try j.prepare(j.restoration(changed),current:changed)
+        XCTAssertEqual(j.restoration(changed),baseline)
+        j.reconcile(baseline)
+        XCTAssertTrue(j.records.isEmpty)
+        XCTAssertTrue(j.external.isEmpty)
     }
 
-    func testTimeMachineReappearancePreservesAssertion() throws {
-        let entry = LayoutEntry(id: ItemRegistry.timeMachinePositionID, bundleID: "com.apple.systemuiserver",
-                                name: "Time Machine", group: .hidden)
-        let layout = LayoutDocument(entries: [entry])
-        let observation = DiscoveredItem(bundleID: entry.bundleID, identifier: "time-machine", name: entry.name,
-                                         positionTableKey: "status:com.apple.systemuiserver::com.apple.menuextra.TimeMachine")
-        let snapshot = try ItemRegistry.reconcile([observation], with: layout)
-        XCTAssertTrue(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: layout, current: layout, snapshot: snapshot))
+    func testSecondWriteCrashBeforeAndAfterEffect() throws {
+        var j = RecoveryJournal()
+        try j.prepare(["Sound":.bits(24)],current:["Sound":.bits(0)])
+        j.reconcile(["Sound":.bits(24)])
+        try j.prepare(["Sound":.bits(16)],current:["Sound":.bits(24)])
+        for side in [24,16] {
+            XCTAssertEqual(j.restoration(["Sound":.bits(side)]),["Sound":.bits(0)])
+        }
+        XCTAssertThrowsError(try j.prepare(["Sound":.bits(0)],current:["Sound":.bits(2)]))
     }
-
-    func testSystemModuleAccessibilityRowDoesNotForceFullCheck() throws {
-        let entry = LayoutEntry(id: "system-position:module:Bluetooth", bundleID: "com.apple.controlcenter",
-                                name: "Bluetooth", group: .hidden)
-        let layout = LayoutDocument(entries: [entry])
-        let observation = DiscoveredItem(bundleID: entry.bundleID, identifier: nil, name: entry.name,
-                                         positionTableKey: "module:Bluetooth")
-        let snapshot = try ItemRegistry.reconcile([observation], with: layout)
-        XCTAssertTrue(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: layout, current: layout, snapshot: snapshot))
-    }
-
-    func testFailedLegacyTargetDoesNotForceRebuildingOtherApplicationFilter() throws {
-        let entry = LayoutEntry(id: ItemRegistry.vpnPositionID, bundleID: "com.apple.systemuiserver",
-                                name: "VPN", group: .hidden)
-        let layout = LayoutDocument(entries: [hidden, entry])
-        let observation = DiscoveredItem(bundleID: entry.bundleID, identifier: nil, name: entry.name,
-                                        positionTableKey: "status:com.apple.systemuiserver::com.apple.menuextra.vpn")
-        let snapshot = try ItemRegistry.reconcile([observation], with: layout)
-        let failed: Set<String> = ["legacy-extra:com.apple.menuextra.vpn"]
-        XCTAssertTrue(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: layout, current: layout,
-            snapshot: snapshot, failedSystemTargets: failed))
-        XCTAssertTrue(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: layout, current: layout,
-            snapshot: snapshot))
-        let appReappeared = try ItemRegistry.reconcile([observation,
-            DiscoveredItem(bundleID: hidden.bundleID, identifier: nil, name: hidden.name)], with: layout)
-        XCTAssertTrue(VisibilityRefreshPolicy.canKeepCurrentAssertion(applied: layout, current: layout,
-            snapshot: appReappeared, failedSystemTargets: failed))
-    }
-
 }

@@ -3,10 +3,8 @@ import XCTest
 
 final class OperationFailureMessageTests: XCTestCase {
     func testBackendFailuresHaveSpecificActionableMessages() {
-        for error in ["runtimeUnavailable", "competingManager", "activationTimedOut",
-                      "allocationFailed", "permissionDenied", "staleGeometry",
-                      "activationFailed(system rejected request)", "targetNotRunning(app)",
-                      "invalidTarget(app)"] {
+        for error in ["incompatible", "competingManager", "protection", "verification",
+                      "locked", "permissionDenied", "staleGeometry"] {
             guard let key = OperationFailureMessage.key(for: error) else {
                 XCTFail("Missing explanation for \(error)")
                 continue
@@ -17,8 +15,8 @@ final class OperationFailureMessageTests: XCTestCase {
     }
 
     func testSystemErrorDetailsAreNotExposedInMessage() {
-        XCTAssertEqual(OperationFailureMessage.key(for: "activationFailed(private system details)"),
-                       "status.activationFailed")
+        XCTAssertEqual(OperationFailureMessage.key(for: "verification"),
+                       "status.recovery")
         XCTAssertNil(OperationFailureMessage.key(for: nil))
         XCTAssertNil(OperationFailureMessage.key(for: "unrecognized"))
     }

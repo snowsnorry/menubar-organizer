@@ -9,7 +9,7 @@ final class LayoutDraftTests: XCTestCase {
 
     func testReorderGroupAndPreferencesRemainUncommittedUntilOK() throws {
         var draft = LayoutDraft(original)
-        draft.value = try LayoutEditor.move("b", to: .hidden, at: 0, in: draft.value)
+        draft.value = try LayoutEditor.setVisibility(.hidden, for: "b", in: draft.value)
         draft.value.hideDelay = 12
         draft.value.launchAtLogin = true
         XCTAssertEqual(draft.committed, original)
@@ -21,7 +21,7 @@ final class LayoutDraftTests: XCTestCase {
 
     func testCancelAfterAcceptedEditRestoresLastOKNotInitialLaunch() throws {
         var draft = LayoutDraft(original)
-        draft.value = try LayoutEditor.move("b", to: .visible, at: 0, in: draft.value)
+        draft.value = try LayoutEditor.reorder("b", at: 0, in: draft.value)
         let accepted = draft.value
         draft.accept(accepted)
         draft.value.hideDelay = 20
@@ -46,7 +46,7 @@ final class LayoutDraftTests: XCTestCase {
 
     func testNewLinkedIconFollowsDraftVisibilityWithoutChangingCommittedGroup() throws {
         var draft = LayoutDraft(original)
-        draft.value = try LayoutEditor.move("a", to: .hidden, at: 0, in: draft.value)
+        draft.value = try LayoutEditor.setVisibility(.hidden, for: "a", in: draft.value)
         var refreshed = original
         refreshed.entries.append(LayoutEntry(id: "a2", bundleID: "org.a", name: "A2"))
         draft.updateCommitted(refreshed, preservingChanges: true)

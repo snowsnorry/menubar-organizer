@@ -1,57 +1,42 @@
-# Menubar Organizer
+# Menubar Organizer 2.0
 
-Menubar Organizer is a native macOS menu bar utility for arranging status items and temporarily revealing hidden items. It provides a settings window in English and Russian, stores the layout locally, and includes a configurable reveal timer and login option.
+A native SwiftPM menu bar utility for macOS 27. The settings window is available in English and Russian. The deployment target is macOS 27.0 and the tested system is macOS 27.3 (26C62). Build with Xcode 27 and Command Line Tools.
 
-The app currently targets macOS 27.0 and requires Xcode 27.0 with Command Line Tools to build. It has no network dependencies. Menu bar visibility uses a private system interface. Compatibility is checked through the required runtime classes, method signatures, and a bounded system activation acknowledgement, rather than a specific OS build number.
+## Behavior
 
-## Build and run
+Settings shows a single list in left-to-right menu bar order. Drag a row or select it and press Option-Up or Option-Down to move it. Revealing and collapsing filter this order. A visibility change keeps the row in place, including icons that are always hidden. Click the eye at the right of a row to choose a rule.
 
-To build an application bundle without installing it:
+- **Always show** keeps the icon visible.
+- **Show when expanded** reveals it when you click … or use Command-Shift-H in the app.
+- **Show when expanded or active** also lets macOS show Focus, Displays, Screen Mirroring or Sound during activity. The blue bolt identifies this rule.
+- **Always hide** keeps the icon hidden even while expanded.
 
-```sh
-./script/build_and_run.sh --app-build
-```
+A gray eye with a lock indicates that visibility cannot be changed. The Organizer button is always visible and can still be moved in the list or by Command-dragging it in the menu bar. Icons belonging to the same application share a visibility rule. Click OK to save and apply changes. Cancel or close the window to discard the draft.
 
-To build, install in `/Applications`, and launch the app:
+The inactivity timer defaults to five seconds, ranges from 1 to 60 seconds, restarts on pointer movement in the menu bar and pauses for open menus. Some menus do not signal dismissal until the next outside click.
 
-```sh
-./script/build_and_run.sh --app
-```
+At first import, items disabled in System Settings enter Always hide. During a session, disabling an item in macOS moves it to Show when expanded and keeps it hidden until the next reveal. Enabling it moves it to Always show. Choosing conditional display enables Show when expanded or active. Verified manual reorders update the observed slots in the unified list. Missing icons retain their slots.
 
-The install command replaces only an existing app with the same bundle ID. If you want to inspect the settings without reading or changing the actual menu bar or saved layout, build first and then run:
+## Permissions and limits
 
-```sh
-open -n dist/MenubarOrganizer.app --args --preview
-```
+Enable Accessibility in System Settings. Use **Allow app icons…** and **Allow ordering…** to select the indicated files in the standard Open dialog. These grants are separate. Missing access limits the affected features. Check that the same signing identity is used after rebuilding. Close competing menu bar managers before applying changes.
 
-To read and rearrange menu bar items, grant Menubar Organizer access in **System Settings → Privacy & Security → Accessibility**. Rebuilding with an ad hoc signature may require you to renew that permission. Set `SIGN_IDENTITY` to an available signing identity if you need a stable signature.
+The app changes actual macOS display preferences and preferred position weights. It uses no Assessment Mode. The underlying formats are private and can change. Ten Control Center modules and Input Sources use preference domains. The VPN and Time Machine icon adapters use private Control Center symbols only on build 26C62. Weather can be reordered when its unique live position is available, while macOS controls its visibility. Live Activities (including the Accessibility indicator) are omitted from the settings list and left untouched in the menu bar. Spotlight, privacy indicators, ambiguous owners and unknown values are left unmanaged. Clock and Control Center are pinned. Inaccessible positions or an unverified order can defer ordering.
 
-## Behavior and current limits
+## Recovery
 
-The settings window groups items as visible or hidden. Edits remain a draft until you press **OK**; **Cancel** or closing the window discards them. Reordering edits the system menu bar position table after **OK** or while restoring a saved layout at launch. Items can also be moved with the inspector controls. Missing apps keep their saved positions, while newly discovered apps remain visible.
+The app stores its layout and a private recovery journal in `~/Library/Application Support/MenubarOrganizer`. Version 1 and 2 layouts are backed up before migration to file format 3. The previous expanded order is preserved and always-hidden items follow it. Settings disabled in macOS take priority when importing version 1. An unavailable domain is imported when access is granted.
 
-When apps launch or quit during icon discovery, obsolete inventories are discarded and reread up to three times. Transient auto-hide failures retry in the background with fresh targets; they preserve accepted hiding and do not open an error window. A persistent failure to restore hiding still reports a cause and action.
+Each session captures a fresh baseline. On exit, Organizer restores the fields it changed, preserving detected external changes. A second process of the same signed executable monitors the owner through private pipes. It can replay the journal if the owner dies. If both processes stop, relaunch the app to recover. If recovery is incomplete, regrant missing file access, refresh, then quit normally. Keep the journal until recovery is complete. There is no atomic compare-and-swap for the shared macOS preference blocks, and an external write identical to an expected value cannot be distinguished reliably.
 
-At launch, the app restores the saved order before hiding saved hidden items. If access to the system position table is unavailable, it applies hiding and keeps the saved order for a later retry without opening a permission dialog during startup.
-
-Clicking the `…` status item or pressing Command-Shift-H reveals hidden items; clicking it again hides them. The default inactivity interval is five seconds. Moving the pointer in the menu bar restarts the interval, while an open menu pauses it. Some menus do not send reliable accessibility notifications, so dismissal with Escape can leave items visible until the next click outside the menu bar.
-
-The visibility driver requires a user-toggle, user-settings, or termination intent to release or replace an active filter; automatic calls are rejected before either backend is touched. Suspension for sleep, loss of Accessibility, or backend errors only pauses work and timers. Resuming does not issue a reveal. An accepted visibility filter is preserved when other applications launch or passive discovery reports reappearing or ambiguous rows. These diagnostics never release the filter or restore all hidden extras. The private API cannot update its application allow-list in place, so newly launched applications absent from that list may remain hidden until the next explicit reveal/collapse or settings apply. After wake, an accepted visibility filter survives errors in subsequent discovery or ordering checks. Post-activation eligibility changes are also diagnostic: they report partial application and stop reordering without changing any accepted hidden target. These errors are reported without issuing a reveal command, and successful hiding completes automatic visibility recovery even when the diagnostic inventory is stale.
-
-If the interface is unavailable or incompatible, or the system rejects or times out a visibility request, the app opens settings with a persistent error explaining the cause and next action. Passive refresh preserves this message until a successful apply. Some system items have only partial support: the Focus icon may disappear while a visibility filter is active, while VPN and Time Machine use a separate experimental backend. Their exact legacy bundle IDs are resolved through dynamically loaded `CoreMenuExtra` functions in ApplicationServices, and restored from matching `.menu` bundles in `/System/Library/CoreServices/Menu Extras`. SystemUIServer is never excluded from the assessment allow-list. Missing APIs, recovery bundles, or ambiguous AX identities prevent removal; remove errors or failed disappearance checks trigger restoration. A legacy-extra failure is reported separately and preserves assessment filtering for other apps and system-item IDs. Passive refresh does not retry a failed legacy target; the next reveal/collapse or explicit apply can retry it. The `legacyExtras` unified-log category records get/remove/add statuses and bounded AX verification attempts. Every successful remove/add also requires a fresh AX inventory check. Transient ambiguous AX snapshots after removal are retried within a bounded verification window; persistent ambiguity still restores the extra. Discovery excludes backend-owned unloaded extras from the configured-extra inference, so a stale VPN preference cannot prevent identifying a remaining unlabelled Time Machine icon. Failed restoration retains a receipt for retry and reports an error; recovery cannot be guaranteed if the system refuses `add`, or after a forced process kill. Reordering is deferred when an item is overflowing, its coordinates cannot be verified, or a protected item blocks the path. A global visibility filter may also affect menu bar icons whose processes have no bundle ID.
-
-End-to-end system acceptance is still in progress. In particular, direct status-item clicking, login behavior, two-display changes, and recovery from every interruption need further manual verification. A successful build or unit test does not establish those behaviors.
-
-## Avoiding conflicts with other menu bar managers
-
-Before enabling visibility filtering, the app checks running applications against known menu bar manager names and bundle identifiers, including Bartender. It refuses to activate the filter when it finds one. This check prevents two applications from changing menu bar visibility at the same time. It covers the known identifiers in the source code; close any other menu bar manager before enabling filtering.
-
-## Tests
+## Build and verification
 
 ```sh
 swift test --disable-sandbox
+./script/build_and_run.sh --app-build
+open -n dist/MenubarOrganizer.app --args --preview
 ```
 
-The `Sources/MenubarOrganizer` target contains the app and its system adapter. `Sources/OrganizerCore` contains the layout model and rules. The tests in `Tests/OrganizerCoreTests` cover those rules. `Tests/MenubarOrganizerTests` verifies the legacy backend with an injected API and inventory, without altering the menu bar.
+The preview uses sample data. To install and run a signed build, set `SIGN_IDENTITY` to the existing developer signing identity and run `./script/build_and_run.sh --app`. The installer verifies the bundle identifier and signing team and waits for the previous processes to exit. If the recovery journal remains, finish recovery before replacing the bundle.
 
-For the first manual legacy-extra experiment, enable both VPN and Time Machine in macOS and keep other menu bar managers closed. Hide only Time Machine and confirm VPN remains visible; reveal it and confirm it returns. Repeat with only VPN hidden and Time Machine visible. Both extras must have unique, directly accessible AX identities and matching restoration bundles. These unit tests do not establish acceptance on the live menu bar.
+The [migration plan and manual acceptance matrix](docs/assessment-free-migration.md) describe the design and remaining live checks. Unit tests use isolated files and fixtures. They do not establish support for all macOS builds, display configurations or active system services.

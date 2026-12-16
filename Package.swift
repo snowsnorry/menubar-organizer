@@ -10,7 +10,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "OrganizerCore"),
-        .executableTarget(name: "MenubarOrganizer", dependencies: ["OrganizerCore"], resources: [.process("Resources")]),
+        .target(name: "ControlBridge"),
+        .executableTarget(name: "MenubarOrganizer", dependencies: ["OrganizerCore", "ControlBridge"], resources: [.process("Resources")]),
         .testTarget(name: "OrganizerCoreTests", dependencies: ["OrganizerCore"]),
         .testTarget(name: "MenubarOrganizerTests", dependencies: ["MenubarOrganizer", "OrganizerCore"])
     ]
