@@ -26,14 +26,6 @@ public struct LayoutCoordinator: Sendable {
         for i in layout.entries.indices {
             guard let key = layout.entries[i].policyKey, let value = current[key],
                   let mode = MenuPolicy.mode(key,value) else { continue }
-            // Weather's flag tracks a process. A delayed launch or exit is not
-            // a user edit. Only an enabled system switch produces a flag.
-            if key == "Weather" {
-                if layout.entries[i].pendingImport == true {
-                    MenuPolicy.assign(.on, to: &layout.entries[i], importing: true)
-                }
-                continue
-            }
             if changed.contains(key) {
                 MenuPolicy.assign(mode, to: &layout.entries[i], importing: false)
                 if expanded && mode == .off { suppressed.insert(key) } else { suppressed.remove(key) }

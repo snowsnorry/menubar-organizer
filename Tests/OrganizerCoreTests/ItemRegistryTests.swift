@@ -349,7 +349,7 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertEqual(recovered.entries[0].group, .visible)
     }
 
-    func testWeatherRequiresProtectedHelperForVisibilityAndKeepsPositionFallback() throws {
+    func testWeatherCanMoveWithVerifiedPositionButNeverChangesVisibility() throws {
         let weather = DiscoveredItem(bundleID: "com.apple.weather.menu", identifier: nil, name: "Weather",
                                      positionTableKey: ItemRegistry.weatherPositionKey)
         let snapshot = try ItemRegistry.reconcile([item("org.first"), weather, item("org.last")], with: LayoutDocument())
@@ -360,7 +360,8 @@ final class ItemRegistryTests: XCTestCase {
         XCTAssertTrue(row.canReorder)
         XCTAssertFalse(row.canSetVisibility)
         XCTAssertTrue(row.visibilityChoices.isEmpty)
-        XCTAssertEqual(row.entry.policyKey, "Weather")
+        XCTAssertNil(row.entry.policyKey)
+        XCTAssertThrowsError(try LayoutEditor.setVisibility(.hidden, for: row.id, in: snapshot.layout))
         let moved = try LayoutEditor.reorder(row.id, at: 2, in: snapshot.layout)
         XCTAssertEqual(MenuPolicy.order(moved), ["app:org.first", "app:org.last", row.id])
         let hidden = try LayoutEditor.setVisibility(.alwaysHidden, for: "app:org.last", in: moved)
@@ -370,19 +371,6 @@ final class ItemRegistryTests: XCTestCase {
         for availability in [ItemAvailability.absent, .ambiguous, .unsupported, .overflow] {
             row.availability = availability
             XCTAssertFalse(row.canReorder)
-        }
-        row.registered = true
-        row.availability = .available
-        XCTAssertEqual(row.visibilityChoices, [.visible, .hidden, .alwaysHidden])
-        XCTAssertThrowsError(try LayoutEditor.setVisibility(.activity, for: row.id, in: moved))
-        for choice in row.visibilityChoices {
-            let saved = try LayoutEditor.setVisibility(choice, for: row.id, in: moved)
-            var offline = try ItemRegistry.reconcile([], with: saved).items[2]
-            offline.registered = true
-            XCTAssertEqual(offline.entry.visibility, choice)
-            XCTAssertTrue(offline.canSetVisibility)
-            XCTAssertTrue(offline.canReorder)
-            XCTAssertEqual(MenuPolicy.order(saved).contains(row.id), choice != .alwaysHidden)
         }
     }
 

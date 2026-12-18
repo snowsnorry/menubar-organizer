@@ -55,7 +55,6 @@
 "system.spotlight" = "Spotlight";
 "system.siri" = "Siri";
 "system.weather" = "Weather";
-"row.weather" = "Hiding the icon quits only WeatherMenu. The icon usually takes 1–2 seconds to appear after relaunch.";
 "system.screenMirroring" = "Screen Mirroring";
 "system.displays" = "Displays";
 "system.timer" = "Timer";

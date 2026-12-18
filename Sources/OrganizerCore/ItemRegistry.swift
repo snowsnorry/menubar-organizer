@@ -66,12 +66,12 @@ public struct RegistryItem: Identifiable, Equatable, Sendable {
     /// Read-only is a capability, independent of the saved policy.
     public var isUnsupportedInSettings: Bool {
         if isLiveActivity || availability == .unsupported || availability == .ambiguous { return true }
-        if entry.policyKey == "Weather", registered != true { return !hasVerifiedPosition }
+        if ItemRegistry.positionOnlyKey(for: entry) != nil { return !hasVerifiedPosition }
         return registered == false || (entry.bundleID.hasPrefix("com.apple.") && entry.policyKey == nil)
     }
     public var canReorder: Bool {
         guard !isUnsupportedInSettings, !isPinnedSystemItem, linkedIconCount <= 1 else { return false }
-        if entry.policyKey == "Weather", registered != true {
+        if ItemRegistry.positionOnlyKey(for: entry) != nil {
             return availability == .available && linkedIconCount == 1
         }
         return availability == .available || registered == true
@@ -85,7 +85,6 @@ public struct RegistryItem: Identifiable, Equatable, Sendable {
         if isUnsupportedInSettings { return false }
         if isPinnedSystemItem { return false }
         if entry.bundleID == ItemRegistry.organizerBundleID { return false }
-        if entry.policyKey == "Weather" { return registered == true }
         if let registered { return registered && entry.policyKey != nil }
         if entry.bundleID.hasPrefix("com.apple.") {
             return ItemRegistry.systemVisibilityTarget(for: entry) != nil &&
@@ -109,12 +108,18 @@ public enum ItemRegistry {
     public static let siriPositionKey = "status:com.apple.systemuiserver::Siri"
     public static let siriPositionID = "system-position:" + siriPositionKey
     public static let legacyExtraBundleIDs: Set<String> = ["com.apple.menuextra.vpn", "com.apple.menuextra.TimeMachine"]
-    public static let weatherBundleID = "com.apple.weather.menu"
-    public static let weatherPositionKey = "status:" + weatherBundleID + "::Item-0"
-    public static let weatherPositionID = "system-position:" + weatherPositionKey
+    public static let weatherPositionKey = "status:com.apple.weather.menu::Item-0"
+    /// Only exact owner/key pairs whose movement has been verified on the bar.
+    /// No visibility preference may be inferred from this mapping.
+    public static func positionOnlyKey(for entry: LayoutEntry) -> String? {
+        guard entry.bundleID == "com.apple.weather.menu",
+              entry.id == "system-position:" + weatherPositionKey else { return nil }
+        return weatherPositionKey
+    }
 
     private static let visibilityLockedSystemIDs: Set<String> = [
         "system-position:module:AudioVideoModule",
+        "system-position:" + weatherPositionKey,
         "system-position:status:com.apple.campo::Item-0"
     ]
 
@@ -393,7 +398,8 @@ public enum LayoutEditor {
         guard let source = document.entries.firstIndex(where: { $0.id == id }) else { throw LayoutEditError.itemNotFound }
         let selected = document.entries.remove(at: source)
         guard !ItemRegistry.isPinnedSystemPosition(selected),
-              !selected.bundleID.hasPrefix("com.apple.") || selected.policyKey != nil else {
+              !selected.bundleID.hasPrefix("com.apple.") || selected.policyKey != nil ||
+                ItemRegistry.positionOnlyKey(for: selected) != nil else {
             throw LayoutEditError.protectedApplication
         }
         guard (0...document.entries.count).contains(index) else { throw LayoutEditError.invalidInsertionIndex }

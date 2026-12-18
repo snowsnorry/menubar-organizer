@@ -31,7 +31,6 @@ struct SettingsItemRow: View {
     private var hint: String {
         if item.linkedIconCount > 1 { return L10n.text("row.linked") }
         if item.id == ItemRegistry.timeMachinePositionID { return L10n.text("row.timeMachine") }
-        if item.id == ItemRegistry.weatherPositionID && item.canSetVisibility { return L10n.text("row.weather") }
         if item.availability == .absent { return L10n.text("availability.absent") }
         return item.displayName
     }

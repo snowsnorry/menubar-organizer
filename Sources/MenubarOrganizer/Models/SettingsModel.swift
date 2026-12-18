@@ -30,7 +30,6 @@ final class SettingsModel {
     @ObservationIgnored private var timer: Task<Void,Never>?
     @ObservationIgnored private var polling: Task<Void,Never>?
     @ObservationIgnored private var pending: Task<Void,Never>?
-    @ObservationIgnored private var weatherRefresh: Task<Void,Never>?
     @ObservationIgnored private var tail: Task<Void,Never>?
     @ObservationIgnored private var loaded = false
     @ObservationIgnored private var started = false
@@ -203,19 +202,7 @@ final class SettingsModel {
     private func applyAccepted() async throws {
         guard backend.canWrite, !reveal.isMenuOpen else { pendingApply = true; return }
         pendingApply = false
-        let weatherWasStopped = backend.current["Weather"] == .flag(false)
         let failed = try await backend.apply(draft.committed,order:ordering)
-        if backend.current["Weather"] != .flag(true) {
-            weatherRefresh?.cancel()
-        } else if weatherWasStopped {
-            // WeatherMenu may not post a workspace launch notification. Its icon
-            // can still be missing from the first placement scan after launch.
-            weatherRefresh?.cancel()
-            weatherRefresh = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
-                await self?.refresh()
-            }
-        }
         if !failed.isEmpty {
             statusMessage = L10n.text("status.partial") + " " + failed.joined(separator:", ")
         } else if statusMessage != L10n.text("status.migrated") {
@@ -402,7 +389,6 @@ final class SettingsModel {
         stopped = true
         timer?.cancel()
         pending?.cancel()
-        weatherRefresh?.cancel()
         polling?.cancel()
         guard !isPreview else { return }
         backend.stopped = true

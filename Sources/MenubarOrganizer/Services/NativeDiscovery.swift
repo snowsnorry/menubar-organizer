@@ -222,7 +222,7 @@ enum NativeDiscovery {
                 } else if children.count == 1 {
                     positionKey = switch (bundle, kind) {
                     case ("com.apple.TextInputMenuAgent", .inputSource): "status:com.apple.TextInputMenuAgent::Item-0"
-                    case (ItemRegistry.weatherBundleID, .weather): ItemRegistry.weatherPositionKey
+                    case ("com.apple.weather.menu", .weather): ItemRegistry.weatherPositionKey
                     case ("com.apple.campo", .spotlight): "status:com.apple.campo::Item-0"
                     default: nil
                     }
