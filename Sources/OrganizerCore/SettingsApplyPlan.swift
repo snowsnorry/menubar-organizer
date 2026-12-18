@@ -21,6 +21,7 @@ public enum MenuPolicy {
         result[ItemRegistry.vpnPositionID] = ("VPN","com.apple.systemuiserver")
         result[ItemRegistry.timeMachinePositionID] = ("TimeMachine","com.apple.systemuiserver")
         result[ItemRegistry.siriPositionID] = ("Siri","com.apple.systemuiserver")
+        result[ItemRegistry.weatherPositionID] = ("Weather",ItemRegistry.weatherBundleID)
         result["system-position:status:com.apple.TextInputMenuAgent::Item-0"] = ("Input","com.apple.TextInputMenuAgent")
         return result
     }()
@@ -88,8 +89,7 @@ public enum MenuPolicy {
         // which conditional and temporarily revealed items occupy a slot.
         layout.entries.compactMap { entry in
             guard entry.group != .alwaysHidden else { return nil }
-            guard entry.policyKey != nil || entry.bundleID == ItemRegistry.organizerBundleID ||
-                    ItemRegistry.positionOnlyKey(for: entry) != nil else { return nil }
+            guard entry.policyKey != nil || entry.bundleID == ItemRegistry.organizerBundleID else { return nil }
             return entry.id
         }
     }

@@ -52,7 +52,7 @@ final class NativeBackend {
 
     func observe(_ change: @escaping @Sendable () -> Void) {
         let o = PreferenceObserver(changed:change)
-        o.watch("com.apple.controlcenter",MenuPolicy.modules)
+        o.watch("com.apple.controlcenter",MenuPolicy.modules + ["Weather"])
         o.watch("com.apple.TextInputMenu",["visible"])
         o.watch("com.apple.systemuiserver",["menuExtras"])
         o.watch("com.apple.Siri",["StatusMenuVisible"])
@@ -68,7 +68,8 @@ final class NativeBackend {
     private func scan() async throws -> [NativeItem] {
         if !inventory.isEmpty, Date().timeIntervalSince(lastFullScan) < 60 {
             let owners = Set(inventory.compactMap(\.item.bundleID))
-                .union(["com.apple.controlcenter","com.apple.MenuBarAgent","com.apple.systemuiserver","com.apple.TextInputMenuAgent"])
+                .union(["com.apple.controlcenter","com.apple.MenuBarAgent","com.apple.systemuiserver",
+                        "com.apple.TextInputMenuAgent", ItemRegistry.weatherBundleID])
             return try await NativeDiscovery.scan(owners:owners)
         }
         let result = try await InventoryRecoveryPolicy.read { try await NativeDiscovery.scan() }
@@ -119,10 +120,11 @@ final class NativeBackend {
         }
         for (id,def) in MenuPolicy.system.sorted(by: { $0.key < $1.key })
             where current[def.key] != nil && !doc.entries.contains(where: { $0.id == id }) {
+            if def.key == "Weather" && current[def.key] == .absent { continue }
             let names = ["WiFi":"wifi","Bluetooth":"bluetooth","Battery":"battery","UserSwitcher":"userSwitcher",
                          "FocusModes":"focus","Display":"displays","Sound":"sound","ScreenMirroring":"screenMirroring",
                          "AirDrop":"airDrop","KeyboardBrightness":"keyboardBrightness","Input":"inputSource",
-                         "VPN":"vpn","TimeMachine":"timeMachine","Siri":"siri"]
+                         "VPN":"vpn","TimeMachine":"timeMachine","Siri":"siri","Weather":"weather"]
             var entry = LayoutEntry(id:id,bundleID:def.bundle,name:L10n.text("system."+(names[def.key] ?? "other")))
             entry.pendingImport = true
             doc.entries.append(entry)
@@ -171,11 +173,11 @@ final class NativeBackend {
             if item.bundleID == ItemRegistry.organizerBundleID {
                 // The control is orderable even though it has no visibility switch.
                 result[i].registered = nil
-            } else if let key = ItemRegistry.positionOnlyKey(for: item) {
-                result[i].registered = false
-                result[i].hasVerifiedPosition = positions[item.id] == "position:" + key
             } else if !result[i].isPinnedSystemItem {
                 result[i].registered = isManaged(item)
+                if item.policyKey == "Weather" {
+                    result[i].hasVerifiedPosition = positions[item.id] == "position:" + ItemRegistry.weatherPositionKey
+                }
             }
         }
         return result
@@ -217,7 +219,7 @@ final class NativeBackend {
         let appeared = Set(actual).subtracting(lastOrder)
         let needsPlacement = adopt && !lastOrder.isEmpty && !moved &&
             layout.entries.contains {
-                appeared.contains($0.id) && ($0.policyKey != nil || ItemRegistry.positionOnlyKey(for: $0) != nil)
+                appeared.contains($0.id) && $0.policyKey != nil
             }
         if !actual.isEmpty { lastOrder = actual }
         return (layout,needsPlacement || changed.contains { !$0.hasPrefix("position:") })
@@ -229,9 +231,10 @@ final class NativeBackend {
             guard native.item.isDirectlyAccessible, let id = ItemRegistry.observationID(native.item),
                   candidates.contains(id), let item = layout.entries.first(where: { $0.id == id }) else { return false }
             if item.bundleID == ItemRegistry.organizerBundleID { return true }
-            if let key = ItemRegistry.positionOnlyKey(for: item) {
-                return native.item.bundleID == item.bundleID && native.item.positionTableKey == key &&
-                    native.item.isSupported && current["position:" + key] != nil
+            if item.policyKey == "Weather" {
+                return current["Weather"] != .flag(false) && current["Weather"] != .absent &&
+                    native.item.bundleID == item.bundleID && native.item.positionTableKey == ItemRegistry.weatherPositionKey &&
+                    native.item.isSupported && current["position:" + ItemRegistry.weatherPositionKey] != nil
             }
             guard isManaged(item), let key = item.policyKey, let value = current[key] else { return false }
             return MenuPolicy.mode(key,value) != .off

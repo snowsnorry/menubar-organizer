@@ -55,6 +55,7 @@
 "system.spotlight" = "Spotlight";
 "system.siri" = "Siri";
 "system.weather" = "Погода";
+"row.weather" = "При скрытии значка завершается только WeatherMenu. После запуска значок обычно появляется через 1–2 секунды.";
 "system.screenMirroring" = "Повтор экрана";
 "system.displays" = "Дисплеи";
 "system.timer" = "Таймер";

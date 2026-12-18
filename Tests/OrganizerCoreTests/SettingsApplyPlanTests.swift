@@ -12,7 +12,7 @@ final class SettingsApplyPlanTests: XCTestCase {
         XCTAssertEqual(MenuPolicy.encode(.off,key:"WiFi",base:.absent),.bits(8))
         XCTAssertEqual(MenuPolicy.encode(.on,key:"WiFi",base:.absent),.absent)
         XCTAssertNil(MenuPolicy.encode(.active,key:"Battery",base:.bits(18)))
-        XCTAssertEqual(MenuPolicy.system.count,14)
+        XCTAssertEqual(MenuPolicy.system.count,15)
     }
 
     func testAllGroupsAndModes() throws {

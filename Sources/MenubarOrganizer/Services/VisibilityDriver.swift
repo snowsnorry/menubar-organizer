@@ -95,7 +95,7 @@ private final class ExtraPreferences {
 }
 
 enum Domain: String, CaseIterable, Codable {
-    case host, input, apps, vpn, timeMachine, siri, positions
+    case host, input, apps, vpn, timeMachine, siri, weather, positions
     static func of(_ key: String) -> Self {
         if key.hasPrefix("app:") { return .apps }
         if key.hasPrefix("position:") { return .positions }
@@ -104,6 +104,7 @@ enum Domain: String, CaseIterable, Codable {
         case "TimeMachine": return .timeMachine
         case "VPN": return .vpn
         case "Siri": return .siri
+        case "Weather": return .weather
         default: return .host
         }
     }
@@ -168,6 +169,10 @@ final class SystemPreferences {
                 }
             }
             result["Siri"] = .flag(enabled)
+        case .weather:
+            try sync(cc,machine)
+            let setting = CFPreferencesCopyValue("Weather" as CFString,cc,user,machine) as? NSNumber
+            result["Weather"] = try WeatherMenu.state(setting: setting, running: WeatherMenu.process() != nil)
         case .positions:
             try positions.ensureAccess(promptIfNeeded: false)
             guard let table = try readValue(table,positions.domain as CFString) as? [String:NSNumber], !table.isEmpty else {
@@ -188,7 +193,7 @@ final class SystemPreferences {
     }
 
     /// The caller has persisted the journal. Build a patch on the latest complete domain.
-    func write(_ changes: Preferences, domain: Domain, matching before: Preferences) throws {
+    func write(_ changes: Preferences, domain: Domain, matching before: Preferences) async throws {
         let fresh = try read(domain)
         guard changes.keys.allSatisfy({ Domain.of($0) == domain && fresh[$0] != nil && fresh[$0] == before[$0] }) else {
             throw PreferenceError.stale
@@ -227,6 +232,11 @@ final class SystemPreferences {
             }
             CFPreferencesSetMultiple(set as CFDictionary,remove as CFArray,cc,user,machine)
             try sync(cc,machine)
+        case .weather:
+            guard case .flag = fresh["Weather"], case .flag(let running) = changes["Weather"] else {
+                throw PreferenceError.unavailable
+            }
+            try await WeatherMenu.setRunning(running)
         case .timeMachine,.vpn,.siri:
             guard let extras, let (key,value) = changes.first, case .flag(let flag) = value else { throw PreferenceError.unavailable }
             try extras.write(key,flag)

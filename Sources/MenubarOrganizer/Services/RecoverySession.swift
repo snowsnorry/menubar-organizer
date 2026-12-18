@@ -92,7 +92,7 @@ final class RecoverySession {
             try next.prepare(patch,current:fresh)
             try persist(next)
             guard ready else { throw PreferenceError.protection }
-            try preferences.write(patch,domain:domain,matching:fresh)
+            try await preferences.write(patch,domain:domain,matching:fresh)
             let current = try await verify(patch,domain:domain,preferences:preferences)
             try capture(current.filter { patch[$0.key] != nil })
             confirmed.merge(patch) { _, value in value }
@@ -122,6 +122,15 @@ final class RecoverySession {
         for domain in Domain.allCases {
             guard journal.records.keys.contains(where: { Domain.of($0) == domain }) else { continue }
             do {
+                // A crash can close our pipe while a graceful quit or launch
+                // is still in flight. Wait before discarding a pending record.
+                if domain == .weather, let record = journal.records["Weather"],
+                   let previous = record.previous, previous != record.expected {
+                    for _ in 0..<12 {
+                        guard try preferences.read(domain)["Weather"] == previous else { break }
+                        try await Task.sleep(for: .milliseconds(120))
+                    }
+                }
                 let fresh = try preferences.read(domain)
                 try capture(fresh)
                 let patch = journal.restoration(fresh)
@@ -131,7 +140,7 @@ final class RecoverySession {
                 var restoring = journal
                 try restoring.prepare(patch,current:fresh)
                 try persist(restoring)
-                try preferences.write(patch,domain:domain,matching:fresh)
+                try await preferences.write(patch,domain:domain,matching:fresh)
                 let current = try await verify(patch,domain:domain,preferences:preferences)
                 try capture(current)
             } catch { continue } // Keep unresolved records. Other domains can still be recovered.
