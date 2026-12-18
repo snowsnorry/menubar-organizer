@@ -55,6 +55,7 @@ final class NativeBackend {
         o.watch("com.apple.controlcenter",MenuPolicy.modules)
         o.watch("com.apple.TextInputMenu",["visible"])
         o.watch("com.apple.systemuiserver",["menuExtras"])
+        o.watch("com.apple.Siri",["StatusMenuVisible"])
         if recovery.protectedDomains.contains(.apps) { o.watch(preferences.applications.domain,["trackedApplications"]) }
         if recovery.protectedDomains.contains(.positions) { o.watch(preferences.positions.domain,["TrailingItemPreferredPositions"]) }
         observer = o
@@ -121,7 +122,7 @@ final class NativeBackend {
             let names = ["WiFi":"wifi","Bluetooth":"bluetooth","Battery":"battery","UserSwitcher":"userSwitcher",
                          "FocusModes":"focus","Display":"displays","Sound":"sound","ScreenMirroring":"screenMirroring",
                          "AirDrop":"airDrop","KeyboardBrightness":"keyboardBrightness","Input":"inputSource",
-                         "VPN":"vpn","TimeMachine":"timeMachine"]
+                         "VPN":"vpn","TimeMachine":"timeMachine","Siri":"siri"]
             var entry = LayoutEntry(id:id,bundleID:def.bundle,name:L10n.text("system."+(names[def.key] ?? "other")))
             entry.pendingImport = true
             doc.entries.append(entry)

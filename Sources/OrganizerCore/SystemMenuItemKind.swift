@@ -37,6 +37,7 @@ public enum SystemMenuItemKind: String, CaseIterable, Sendable {
     /// change or disappear while the menu bar is collapsed.
     public static func symbol(forPositionID id: String) -> String? {
         switch id {
+        case ItemRegistry.siriPositionID: "sparkles"
         case "system-position:module:AudioVideoModule": "video.badge.waveform"
         case "system-position:module:AirDrop": "dot.radiowaves.left.and.right"
         case "system-position:module:UserSwitcher": "person.crop.circle"
@@ -87,6 +88,11 @@ public enum SystemMenuItemKind: String, CaseIterable, Sendable {
     /// A SystemUIServer process may host several legacy extras. Match each
     /// child against its own metadata and the configured bundle, never its index.
     public static func legacyPositionKey(metadata: [String], configuredExtras: [String]) -> String? {
+        // Siri shares SystemUIServer with VPN and Time Machine but has no .menu bundle.
+        // Its AX title and description are both "Siri" on 26C62.
+        if metadata.contains("Siri") {
+            return metadata.allSatisfy { $0 == "Siri" } ? ItemRegistry.siriPositionKey : nil
+        }
         let configured = Set(configuredExtras.map { URL(fileURLWithPath: $0).lastPathComponent })
         let candidates: [(menu: String, identifier: String, markers: Set<String>)] = [
             ("TimeMachine.menu", "com.apple.menuextra.TimeMachine",

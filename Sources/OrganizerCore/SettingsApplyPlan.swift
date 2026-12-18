@@ -20,6 +20,7 @@ public enum MenuPolicy {
         }
         result[ItemRegistry.vpnPositionID] = ("VPN","com.apple.systemuiserver")
         result[ItemRegistry.timeMachinePositionID] = ("TimeMachine","com.apple.systemuiserver")
+        result[ItemRegistry.siriPositionID] = ("Siri","com.apple.systemuiserver")
         result["system-position:status:com.apple.TextInputMenuAgent::Item-0"] = ("Input","com.apple.TextInputMenuAgent")
         return result
     }()

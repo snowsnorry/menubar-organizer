@@ -105,6 +105,8 @@ public enum ItemRegistry {
     public static let organizerBundleID = "local.menubarorganizer.app"
     public static let timeMachinePositionID = "system-position:status:com.apple.systemuiserver::com.apple.menuextra.TimeMachine"
     public static let vpnPositionID = "system-position:status:com.apple.systemuiserver::com.apple.menuextra.vpn"
+    public static let siriPositionKey = "status:com.apple.systemuiserver::Siri"
+    public static let siriPositionID = "system-position:" + siriPositionKey
     public static let legacyExtraBundleIDs: Set<String> = ["com.apple.menuextra.vpn", "com.apple.menuextra.TimeMachine"]
     public static let weatherPositionKey = "status:com.apple.weather.menu::Item-0"
     /// Only exact owner/key pairs whose movement has been verified on the bar.

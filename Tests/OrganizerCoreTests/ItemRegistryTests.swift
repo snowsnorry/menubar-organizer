@@ -585,6 +585,28 @@ final class ItemRegistryTests: XCTestCase {
             !$0.canReorder && !$0.canSetVisibility })
     }
 
+    func testSiriHasIndependentVisibilityAndOrderWhenItSharesSystemUIServer() throws {
+        let siri = DiscoveredItem(bundleID: "com.apple.systemuiserver", identifier: nil, name: "Siri",
+                                  positionTableKey: ItemRegistry.siriPositionKey)
+        let vpn = DiscoveredItem(bundleID: siri.bundleID, identifier: nil, name: "VPN",
+                                 positionTableKey: "status:com.apple.systemuiserver::com.apple.menuextra.vpn")
+        let snapshot = try ItemRegistry.reconcile([siri, vpn], with: LayoutDocument())
+        let row = try XCTUnwrap(snapshot.items.first)
+        XCTAssertEqual(row.id, ItemRegistry.siriPositionID)
+        XCTAssertEqual(row.visibilityChoices, [.visible, .hidden, .alwaysHidden])
+        XCTAssertTrue(row.canReorder)
+        XCTAssertThrowsError(try LayoutEditor.setVisibility(.activity, for: row.id, in: snapshot.layout))
+        let moved = try LayoutEditor.reorder(row.id, at: 1, in: snapshot.layout)
+        let hidden = try LayoutEditor.setVisibility(.hidden, for: row.id, in: moved)
+        XCTAssertEqual(hidden.entries.map(\.group), [.visible, .hidden])
+        XCTAssertEqual(MenuPolicy.order(hidden), [ItemRegistry.vpnPositionID, row.id])
+        let present = try ItemRegistry.reconcile([vpn, siri], with: hidden)
+        XCTAssertEqual(present.items.filter { $0.id == row.id }.count, 1)
+        XCTAssertFalse(try ItemRegistry.reconcile([siri, siri], with: hidden).items.last!.canSetVisibility)
+        let wrongOwner = LayoutEntry(id: row.id, bundleID: "com.apple.campo", name: "Siri")
+        XCTAssertNil(wrongOwner.policyKey)
+    }
+
     func testUnsupportedSiriCanBeOmittedWithoutDroppingSystemInventory() throws {
         let siri = DiscoveredItem(bundleID: "com.apple.MenuBarAgent", identifier: "siri",
             name: "Siri", isSupported: false, presentationID: "siri", isOmittedFromSettings: true)

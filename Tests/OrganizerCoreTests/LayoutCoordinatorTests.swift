@@ -2,6 +2,28 @@ import XCTest
 @testable import OrganizerCore
 
 final class LayoutCoordinatorTests: XCTestCase {
+    func testSiriImportRevealCollapseAndExternalChange() throws {
+        var siri = LayoutEntry(id: ItemRegistry.siriPositionID, bundleID: "com.apple.systemuiserver", name: "Siri")
+        siri.pendingImport = true
+        var layout = LayoutDocument(entries: [siri])
+        var coordinator = LayoutCoordinator()
+        let off: Preferences = ["Siri": .flag(false)], on: Preferences = ["Siri": .flag(true)]
+        _ = coordinator.observe(off, layout: &layout)
+        XCTAssertEqual(layout.entries.first?.visibility, .alwaysHidden)
+        coordinator.setExpanded(true)
+        XCTAssertTrue(coordinator.changes(for: layout, current: off).isEmpty)
+        layout = try LayoutEditor.setVisibility(.hidden, for: siri.id, in: layout)
+        XCTAssertEqual(coordinator.changes(for: layout, current: off), on)
+        coordinator.acknowledge(on)
+        coordinator.setExpanded(false)
+        XCTAssertEqual(coordinator.changes(for: layout, current: on), off)
+        coordinator.acknowledge(off)
+        XCTAssertEqual(coordinator.observe(on, layout: &layout), ["Siri"])
+        XCTAssertEqual(layout.entries.first?.visibility, .visible)
+        XCTAssertEqual(coordinator.observe(off, layout: &layout), ["Siri"])
+        XCTAssertEqual(layout.entries.first?.visibility, .hidden)
+    }
+
     func testExternalHideSurvivesOpenRevealAndNextRevealIsTemporary() {
         var doc = LayoutDocument(entries:[.init(id:"a",bundleID:"test",name:"Test")])
         var c = LayoutCoordinator()

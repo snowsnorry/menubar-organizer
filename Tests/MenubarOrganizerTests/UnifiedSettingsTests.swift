@@ -4,6 +4,22 @@ import OrganizerCore
 
 @MainActor
 final class UnifiedSettingsTests: XCTestCase {
+    func testSiriUsesSeparateRecoveryDomainAndDoesNotAffectOtherExtras() async throws {
+        XCTAssertEqual(Domain.of("Siri"), .siri)
+        XCTAssertNotEqual(Domain.of("Siri"), Domain.of("VPN"))
+        XCTAssertNotEqual(Domain.of("Siri"), Domain.of("TimeMachine"))
+        XCTAssertFalse(MenuPolicy.modules.contains("Siri"))
+        var journal = RecoveryJournal()
+        let current: Preferences = ["Siri": .flag(false), "VPN": .flag(true), "TimeMachine": .flag(false)]
+        try journal.prepare(["Siri": .flag(true)], current: current)
+        var changed = current
+        changed["Siri"] = .flag(true)
+        journal.reconcile(changed)
+        XCTAssertEqual(journal.restoration(changed), ["Siri": .flag(false)])
+        journal.reconcile(current)
+        XCTAssertTrue(journal.records.isEmpty)
+    }
+
     func testMenuChoicesAndInPlaceChange() async throws {
         let model = SettingsModel(preview: true)
         await model.start()

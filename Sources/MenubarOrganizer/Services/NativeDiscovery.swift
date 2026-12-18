@@ -249,7 +249,7 @@ enum NativeDiscovery {
                         (positionKey == "module:Clock" || positionKey == "module:BentoBox-0" ||
                          (positionKey == nil && kind == .controlCenter &&
                           SystemMenuItemKind.isControlCenterStatusItem(metadata: metadata))),
-                    isOmittedFromSettings: kind == .siri),
+                    isOmittedFromSettings: kind == .siri && positionKey != ItemRegistry.siriPositionKey),
                     pid: target.pid, frame: rectangle, launchDate: target.launchDate, displays: displays))
             }
         }

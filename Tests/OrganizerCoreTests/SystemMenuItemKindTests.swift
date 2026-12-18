@@ -107,15 +107,23 @@ final class SystemMenuItemKindTests: XCTestCase {
         XCTAssertEqual(SystemMenuItemKind.legacyPositionKeys(metadataByChild: rows,
             configuredExtras: extras), [
                 "status:com.apple.systemuiserver::com.apple.menuextra.TimeMachine",
-                nil,
+                ItemRegistry.siriPositionKey,
                 "status:com.apple.systemuiserver::com.apple.menuextra.vpn"
             ])
         XCTAssertEqual(SystemMenuItemKind.legacyPositionKeys(metadataByChild: [[], [], ["VPN"]],
             configuredExtras: extras), [nil, nil,
                 "status:com.apple.systemuiserver::com.apple.menuextra.vpn"])
         XCTAssertEqual(SystemMenuItemKind.legacyPositionKeys(metadataByChild: rows,
-            configuredExtras: extras + ["/tmp/Unknown.menu"]), [nil, nil,
+            configuredExtras: extras + ["/tmp/Unknown.menu"]), [nil, ItemRegistry.siriPositionKey,
                 "status:com.apple.systemuiserver::com.apple.menuextra.vpn"])
+    }
+
+    func testSiriUsesOnlyExactSystemUIServerMetadata() {
+        XCTAssertEqual(SystemMenuItemKind.legacyPositionKeys(metadataByChild: [["Siri", "Siri"]],
+            configuredExtras: []), ["status:com.apple.systemuiserver::Siri"])
+        for metadata in [["Siri AI"], ["Siri", "VPN"], ["Ask Siri"], []] {
+            XCTAssertNil(SystemMenuItemKind.legacyPositionKey(metadata: metadata, configuredExtras: ["VPN.menu"]))
+        }
     }
 
     func testRemovedVPNDoesNotMakeUnlabelledTimeMachineAmbiguous() {

@@ -78,7 +78,7 @@ private final class ExtraPreferences {
               let lib = dlopen("/System/Library/PrivateFrameworks/ControlCenter.framework/ControlCenter", RTLD_NOW | RTLD_LOCAL),
               let access = dlsym(lib, prefix+"6sharedACvgZ") else { return nil }
         shared = unsafeBitCast(access,to:(@convention(thin)()->AnyObject).self)()
-        for key in ["TimeMachine","VPN"] {
+        for key in ["TimeMachine","VPN","Siri"] {
             let name = prefix + String(key.count+4) + "show" + key + "Sbv"
             if let getter = dlsym(lib,name+"g"), let setter = dlsym(lib,name+"s") {
                 methods[key] = (getter,setter)
@@ -95,7 +95,7 @@ private final class ExtraPreferences {
 }
 
 enum Domain: String, CaseIterable, Codable {
-    case host, input, apps, vpn, timeMachine, positions
+    case host, input, apps, vpn, timeMachine, siri, positions
     static func of(_ key: String) -> Self {
         if key.hasPrefix("app:") { return .apps }
         if key.hasPrefix("position:") { return .positions }
@@ -103,6 +103,7 @@ enum Domain: String, CaseIterable, Codable {
         case "Input": return .input
         case "TimeMachine": return .timeMachine
         case "VPN": return .vpn
+        case "Siri": return .siri
         default: return .host
         }
     }
@@ -156,6 +157,17 @@ final class SystemPreferences {
             let key = domain == .vpn ? "VPN" : "TimeMachine"
             guard let value = extras?.read(key) else { throw PreferenceError.unavailable }
             result[key] = .flag(value)
+        case .siri:
+            // The Control Center host bitfield can stay at 8 even while Siri is visible.
+            guard let enabled = extras?.read("Siri") else { throw PreferenceError.unavailable }
+            let siri = "com.apple.Siri" as CFString
+            try sync(siri, anyHost)
+            if let raw = CFPreferencesCopyValue("StatusMenuVisible" as CFString, siri, user, anyHost) {
+                guard CFGetTypeID(raw) == CFBooleanGetTypeID(), (raw as? Bool) == enabled else {
+                    throw PreferenceError.stale
+                }
+            }
+            result["Siri"] = .flag(enabled)
         case .positions:
             try positions.ensureAccess(promptIfNeeded: false)
             guard let table = try readValue(table,positions.domain as CFString) as? [String:NSNumber], !table.isEmpty else {
@@ -215,7 +227,7 @@ final class SystemPreferences {
             }
             CFPreferencesSetMultiple(set as CFDictionary,remove as CFArray,cc,user,machine)
             try sync(cc,machine)
-        case .timeMachine,.vpn:
+        case .timeMachine,.vpn,.siri:
             guard let extras, let (key,value) = changes.first, case .flag(let flag) = value else { throw PreferenceError.unavailable }
             try extras.write(key,flag)
         }
