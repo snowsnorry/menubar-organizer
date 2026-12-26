@@ -1,6 +1,6 @@
 # Menubar Organizer 2.0
 
-A native SwiftPM menu bar utility for macOS 27. The settings window is available in English and Russian. The deployment target is macOS 27.0 and the tested system is macOS 27.3 (26C62). Build with Xcode 27 and Command Line Tools.
+A native SwiftPM menu bar utility for macOS 27. The settings window is available in English and Russian. The deployment target is macOS 27.0 and tested systems include macOS 27.3 (26C62) and 27.3.1 (26C91). Build with Xcode 27 and Command Line Tools.
 
 ## Behavior
 
@@ -21,7 +21,9 @@ At first import, items disabled in System Settings enter Always hide. During a s
 
 Enable Accessibility in System Settings. Use **Allow app icons…** and **Allow ordering…** to select the indicated files in the standard Open dialog. These grants are separate. Missing access limits the affected features. Check that the same signing identity is used after rebuilding. Close competing menu bar managers before applying changes.
 
-The app changes actual macOS display preferences and preferred position weights. It uses no Assessment Mode. The underlying formats are private and can change. Ten Control Center modules and Input Sources use preference domains. Siri, VPN and Time Machine use private Control Center symbols only on build 26C62. The Siri row controls only its menu bar icon. It supports Always show, Show when expanded and Always hide. Weather can be reordered when its unique live position is available, while macOS controls its visibility. Live Activities (including the Accessibility indicator) are omitted from the settings list and left untouched in the menu bar. Spotlight, privacy indicators, ambiguous owners and unknown values are left unmanaged. Clock and Control Center are pinned. Inaccessible positions or an unverified order can defer ordering.
+The app changes actual macOS display preferences and preferred position weights. It uses no Assessment Mode. The underlying formats are private and can change. Ten Control Center modules and Input Sources use preference domains. Siri, VPN and Time Machine use private Control Center interfaces. At launch, the app and recovery helper each test the available getters in a separate read-only process. Compatible macOS updates need no build list changes. Each icon requires a matching getter and setter and an independent settings check against SystemUIServer or Siri. If the probe fails, these controls stay locked. If a single setting disagrees, that icon stays locked while the mismatch persists. The Siri row controls only its menu bar icon. It supports Always show, Show when expanded and Always hide. Weather can be reordered when its unique live position is available, while macOS controls its visibility. Live Activities (including the Accessibility indicator) are omitted from the settings list and left untouched in the menu bar. Spotlight, privacy indicators, ambiguous owners and unknown values are left unmanaged. Clock and Control Center are pinned. Inaccessible positions or an unverified order can defer ordering.
+
+After a transient menu bar scan failure, the app retries automatically. A successful scan clears the inventory warning. If it persists, click Refresh. Console logs the scan error under subsystem `local.menubarorganizer.app`, category `inventory`.
 
 ## Recovery
 

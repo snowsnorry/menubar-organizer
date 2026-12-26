@@ -4,6 +4,26 @@ import OrganizerCore
 
 @MainActor
 final class UnifiedSettingsTests: XCTestCase {
+    func testMenuExtraChecksAreIndependentAndRejectAmbiguousState() {
+        let tm = "/System/Library/CoreServices/Menu Extras/TimeMachine.menu"
+        let vpn = "/System/Library/CoreServices/Menu Extras/VPN.menu"
+        let list = [tm, "/OtherVPN.menu"]
+        XCTAssertTrue(ExtraPreferences.matches("TimeMachine", enabled: true, setting: list))
+        XCTAssertTrue(ExtraPreferences.matches("VPN", enabled: false, setting: list))
+        XCTAssertFalse(ExtraPreferences.matches("VPN", enabled: true, setting: list))
+        XCTAssertFalse(ExtraPreferences.matches("TimeMachine", enabled: false, setting: list))
+        XCTAssertTrue(ExtraPreferences.matches("VPN", enabled: true, setting: [tm, vpn]))
+        XCTAssertFalse(ExtraPreferences.matches("VPN", enabled: true, setting: [vpn, vpn]))
+        XCTAssertFalse(ExtraPreferences.matches("VPN", enabled: false, setting: 0))
+        XCTAssertFalse(ExtraPreferences.matches("Weather", enabled: false, setting: list))
+    }
+
+    func testSiriRequiresMatchingBoolean() {
+        XCTAssertTrue(ExtraPreferences.matches("Siri", enabled: false, setting: false))
+        XCTAssertFalse(ExtraPreferences.matches("Siri", enabled: true, setting: false))
+        XCTAssertFalse(ExtraPreferences.matches("Siri", enabled: true, setting: NSNumber(value: 1)))
+    }
+
     func testSiriUsesSeparateRecoveryDomainAndDoesNotAffectOtherExtras() async throws {
         XCTAssertEqual(Domain.of("Siri"), .siri)
         XCTAssertNotEqual(Domain.of("Siri"), Domain.of("VPN"))

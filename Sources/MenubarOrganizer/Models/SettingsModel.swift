@@ -1,6 +1,7 @@
 import AppKit
 @preconcurrency import ApplicationServices
 import Observation
+import OSLog
 import OrganizerCore
 import ServiceManagement
 
@@ -9,7 +10,9 @@ final class SettingsModel {
     private(set) var items: [RegistryItem] = []
     private(set) var isBusy = false
     private(set) var accessibilityGranted = false
-    private(set) var failureMessage: String?
+    private var failureKey: String?
+    var failureMessage: String? { failureKey.map(L10n.text) }
+    private static let logger = Logger(subsystem: ItemRegistry.organizerBundleID, category: "inventory")
     private(set) var statusMessage: String?
     private(set) var needsApplications = false
     private(set) var needsPositions = false
@@ -50,7 +53,10 @@ final class SettingsModel {
             do { try await block() }
             catch {
                 let key = OperationFailureMessage.key(for: String(describing:error)) ?? "status.saveFailed"
-                self.failureMessage = L10n.text(key)
+                if let failure = error as? NativeDiscoveryError {
+                    Self.logger.error("Menu bar scan failed: \(String(describing: failure), privacy: .public)")
+                }
+                self.failureKey = key
             }
         }
         tail = next
@@ -90,7 +96,7 @@ final class SettingsModel {
             try await backend.start()
             let loadedFile = try store.load()
             if case .recoveredCorruption = loadedFile.status {
-                failureMessage = L10n.text("status.loadFailed")
+                failureKey = "status.loadFailed"
                 return
             }
             ordering = loadedFile.status != .missing
@@ -147,7 +153,7 @@ final class SettingsModel {
         await serialized { [self] in
             let permission = applications ? backend.preferences.applications : backend.preferences.positions
             try permission.ensureAccess()
-            failureMessage = nil
+            clearNonInventoryFailure()
             if !loaded { try await initialize(); return }
             try await protect()
             try await reconcile(discover:true,adopt:false,apply:ordering)
@@ -167,7 +173,7 @@ final class SettingsModel {
         guard started, !isPreview, !stopped, !suspended, !isBusy, loaded || retryPendingRestore else { return }
         await serialized { [self] in
             if retryPendingRestore {
-                failureMessage = nil
+                clearNonInventoryFailure()
                 if !loaded { try await initialize(); return }
                 if !backend.recovery.ready { try await protect() }
             }
@@ -178,9 +184,15 @@ final class SettingsModel {
         }
     }
 
+    private func clearNonInventoryFailure() {
+        if failureKey != "status.inventoryUnavailable" { failureKey = nil }
+    }
+
     private func reconcile(discover: Bool, adopt: Bool, apply: Bool) async throws {
         let before = draft.committed
-        let (layout,external) = try await backend.synchronize(before,discover:discover,adopt:adopt)
+        // A failed scan at launch or wake must not discard the request to apply the layout.
+        if apply { pendingApply = true }
+        let (layout,external,scanned) = try await backend.synchronize(before,discover:discover,adopt:adopt)
         guard !stopped else { return }
         let imported = layout.entries.contains { item in
             item.pendingImport == nil && before.entries.contains { $0.id == item.id && $0.pendingImport == true }
@@ -194,8 +206,8 @@ final class SettingsModel {
         try backend.recovery.saved(savedKeys)
         draft.updateCommitted(layout,preservingChanges:draft.hasChanges)
         items = try backend.rows(draft.value)
-        if backend.competingManager { failureMessage = L10n.text("status.competingManager"); pendingApply = true; return }
-        if failureMessage == L10n.text("status.competingManager") { failureMessage = nil }
+        if backend.competingManager { failureKey = "status.competingManager"; pendingApply = true; return }
+        failureKey = OperationFailureMessage.afterSync(failureKey, scanned: scanned)
         if external || apply || (imported && ordering) { try await applyAccepted() }
     }
 
@@ -236,7 +248,7 @@ final class SettingsModel {
         do {
             draft.value = try LayoutEditor.reorder(id, at: index, in: draft.value)
             publishDraft()
-        } catch { failureMessage = L10n.text("status.failed") }
+        } catch { failureKey = "status.failed" }
     }
 
     func setVisibility(_ visibility: ItemVisibility, for id: String) {
@@ -245,7 +257,7 @@ final class SettingsModel {
         do {
             draft.value = try LayoutEditor.setVisibility(visibility, for: id, in: draft.value)
             publishDraft()
-        } catch { failureMessage = L10n.text("status.failed") }
+        } catch { failureKey = "status.failed" }
     }
 
     private func publishDraft() {
@@ -291,7 +303,7 @@ final class SettingsModel {
         defer { isBusy = false; onApplyingSettings?(false) }
         var accepted = false
         await serialized { [self] in
-            failureMessage = nil
+            clearNonInventoryFailure()
             try await reconcile(discover:false,adopt:true,apply:false)
             if draft.hasConflict {
                 let alert = NSAlert()
@@ -305,7 +317,7 @@ final class SettingsModel {
             let previousLogin = draft.committed.launchAtLogin
             let loginChanged = previousLogin != document.launchAtLogin
             do { if loginChanged { try await setLogin(document.launchAtLogin) } }
-            catch { failureMessage = L10n.text("status.loginFailed"); return }
+            catch { failureKey = "status.loginFailed"; return }
             do { try store.save(document) }
             catch {
                 if loginChanged { try? await setLogin(previousLogin) }
@@ -403,7 +415,7 @@ final class SettingsModel {
     }
 
     private func reconcileBeforeExit() async throws {
-        let (layout,_) = try await backend.synchronize(draft.committed,discover:false,adopt:true)
+        let (layout,_,_) = try await backend.synchronize(draft.committed,discover:false,adopt:true)
         if layout != draft.committed { try store.save(layout) }
         try backend.recovery.saved(Set(layout.entries.compactMap(\.policyKey)).intersection(backend.current.keys))
     }

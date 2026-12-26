@@ -358,6 +358,10 @@ final class OrganizerAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 }
 
+if CommandLine.arguments.contains("--probe-extras") {
+    exit(ExtraPreferences.probe() ? 0 : 1)
+}
+
 if CommandLine.arguments.contains("--check-recovery") {
     Task { @MainActor in
         let session = RecoverySession()
@@ -366,6 +370,7 @@ if CommandLine.arguments.contains("--check-recovery") {
             guard session.journal.records.isEmpty else { throw PreferenceError.locked }
             try await session.protect()
             let preferences = SystemPreferences()
+            await preferences.prepareExtras()
             for domain in Domain.allCases {
                 let count = (try? preferences.read(domain).count) ?? 0
                 print(domain.rawValue, count, session.protectedDomains.contains(domain))

@@ -2,6 +2,17 @@ import XCTest
 @testable import MenubarOrganizer
 
 final class OperationFailureMessageTests: XCTestCase {
+    func testFreshScanClearsOnlyInventoryFailures() throws {
+        for error in ["staleGeometry", "timeBudgetExceeded", "inventoryLimitExceeded", "ambiguousIdentity"] {
+            let key = try XCTUnwrap(OperationFailureMessage.key(for: error))
+            XCTAssertEqual(OperationFailureMessage.afterSync(key, scanned: false), key)
+            XCTAssertNil(OperationFailureMessage.afterSync(key, scanned: true))
+        }
+        for key in ["status.recovery", "status.saveFailed", "status.loginFailed", "status.accessibilityRequired"] {
+            XCTAssertEqual(OperationFailureMessage.afterSync(key, scanned: true), key)
+        }
+    }
+
     func testBackendFailuresHaveSpecificActionableMessages() {
         for error in ["incompatible", "competingManager", "protection", "verification",
                       "locked", "permissionDenied", "staleGeometry"] {

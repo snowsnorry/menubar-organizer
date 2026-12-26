@@ -105,12 +105,6 @@ final class RecoverySession {
             if attempt > 0 { try await Task.sleep(for:.milliseconds(120)) }
             guard let current = try? preferences.read(domain),
                   patch.allSatisfy({ current[$0.key] == $0.value }) else { continue }
-            if domain == .vpn || domain == .timeMachine {
-                let filename = domain == .vpn ? "VPN.menu" : "TimeMachine.menu"
-                guard let list = UserDefaults(suiteName:"com.apple.systemuiserver")?.stringArray(forKey:"menuExtras"),
-                      case .flag(let shown) = patch.values.first,
-                      list.contains(where: { URL(fileURLWithPath:$0).lastPathComponent == filename }) == shown else { continue }
-            }
             return current
         }
         throw PreferenceError.verification
@@ -194,6 +188,7 @@ final class RecoverySession {
               UUID(uuidString:args[3]) != nil else { throw PreferenceError.protection }
         let session = RecoverySession()
         let preferences = SystemPreferences()
+        await preferences.prepareExtras()
         let domains = Domain.allCases.filter { (try? preferences.read($0).isEmpty) == false }
         let response = ([args[3]] + domains.map(\.rawValue)).joined(separator:" ")
         try FileHandle.standardOutput.write(contentsOf:Data(response.utf8))

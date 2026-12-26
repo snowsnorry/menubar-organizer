@@ -64,25 +64,69 @@ struct ApplicationRegistry {
     }
 }
 
-/// Swift calling convention validated only on the tested OS build.
+/// Exercise the private Swift getters in a disposable process before using
+/// them in either the app or its recovery helper. Never probe by writing.
 @MainActor
-private final class ExtraPreferences {
+final class ExtraPreferences {
     private let shared: AnyObject
     private var methods = [String:(UnsafeMutableRawPointer, UnsafeMutableRawPointer)]()
-    init?() {
-        var version = [CChar](repeating: 0, count: 128)
-        var count = version.count
+    private init?() {
         let prefix = "$s13ControlCenter28SystemItemMenuBarPreferencesC"
-        guard sysctlbyname("kern.osversion", &version, &count, nil, 0) == 0,
-              String(decoding: version.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self) == "26C62",
-              let lib = dlopen("/System/Library/PrivateFrameworks/ControlCenter.framework/ControlCenter", RTLD_NOW | RTLD_LOCAL),
+        guard let lib = dlopen("/System/Library/PrivateFrameworks/ControlCenter.framework/ControlCenter", RTLD_NOW | RTLD_LOCAL),
+              let expected = NSClassFromString("ControlCenter.SystemItemMenuBarPreferences"),
               let access = dlsym(lib, prefix+"6sharedACvgZ") else { return nil }
         shared = unsafeBitCast(access,to:(@convention(thin)()->AnyObject).self)()
+        guard type(of: shared) == expected else { return nil }
         for key in ["TimeMachine","VPN","Siri"] {
             let name = prefix + String(key.count+4) + "show" + key + "Sbv"
             if let getter = dlsym(lib,name+"g"), let setter = dlsym(lib,name+"s") {
                 methods[key] = (getter,setter)
             }
+        }
+    }
+
+    static func probe() -> Bool {
+        guard let extras = ExtraPreferences(), !extras.methods.isEmpty else { return false }
+        for key in extras.methods.keys {
+            guard extras.read(key) != nil else { return false }
+        }
+        return true
+    }
+
+    static func checked() async -> ExtraPreferences? {
+        guard let executable = Bundle.main.executableURL else { return nil }
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--probe-extras"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        do {
+            try process.run()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while process.isRunning {
+                guard ContinuousClock.now < deadline else { process.terminate(); return nil }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        } catch {
+            if process.isRunning { process.terminate() }
+            return nil
+        }
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
+        return ExtraPreferences()
+    }
+
+    /// Require independent evidence for each icon on every read, including
+    /// the pre-write freshness check and post-write recovery verification.
+    static func matches(_ key: String, enabled: Bool, setting: Any) -> Bool {
+        switch key {
+        case "VPN", "TimeMachine":
+            guard let paths = setting as? [String] else { return false }
+            let matches = paths.filter { URL(fileURLWithPath: $0).lastPathComponent == key + ".menu" }
+            return matches.count == (enabled ? 1 : 0)
+        case "Siri":
+            guard let flag = setting as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return false }
+            return flag.boolValue == enabled
+        default: return false
         }
     }
     func read(_ key: String) -> Bool? {
@@ -113,7 +157,10 @@ enum Domain: String, CaseIterable, Codable {
 final class SystemPreferences {
     let applications = PreferenceAccess(applications: true)
     let positions = PreferenceAccess(applications: false)
-    private let extras = ExtraPreferences()
+    private var extras: ExtraPreferences?
+    func prepareExtras() async {
+        if extras == nil { extras = await ExtraPreferences.checked() }
+    }
     private let user = kCFPreferencesCurrentUser
     private let machine = kCFPreferencesCurrentHost
     private let anyHost = kCFPreferencesAnyHost
@@ -153,21 +200,14 @@ final class SystemPreferences {
             }
         case .input:
             if let value = try readValue("visible" as CFString,input) as? Bool { result["Input"] = .flag(value) }
-        case .vpn, .timeMachine:
-            let key = domain == .vpn ? "VPN" : "TimeMachine"
-            guard let value = extras?.read(key) else { throw PreferenceError.unavailable }
-            result[key] = .flag(value)
-        case .siri:
-            // The Control Center host bitfield can stay at 8 even while Siri is visible.
-            guard let enabled = extras?.read("Siri") else { throw PreferenceError.unavailable }
-            let siri = "com.apple.Siri" as CFString
-            try sync(siri, anyHost)
-            if let raw = CFPreferencesCopyValue("StatusMenuVisible" as CFString, siri, user, anyHost) {
-                guard CFGetTypeID(raw) == CFBooleanGetTypeID(), (raw as? Bool) == enabled else {
-                    throw PreferenceError.stale
-                }
-            }
-            result["Siri"] = .flag(enabled)
+        case .vpn, .timeMachine, .siri:
+            let key = domain == .siri ? "Siri" : (domain == .vpn ? "VPN" : "TimeMachine")
+            guard let enabled = extras?.read(key) else { throw PreferenceError.unavailable }
+            let setting = try domain == .siri
+                ? readValue("StatusMenuVisible" as CFString, "com.apple.Siri" as CFString)
+                : readValue("menuExtras" as CFString, "com.apple.systemuiserver" as CFString)
+            guard ExtraPreferences.matches(key, enabled: enabled, setting: setting) else { throw PreferenceError.stale }
+            result[key] = .flag(enabled)
         case .positions:
             try positions.ensureAccess(promptIfNeeded: false)
             guard let table = try readValue(table,positions.domain as CFString) as? [String:NSNumber], !table.isEmpty else {

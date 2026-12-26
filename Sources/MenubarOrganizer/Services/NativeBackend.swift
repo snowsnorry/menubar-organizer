@@ -46,6 +46,7 @@ final class NativeBackend {
         try recovery.acquire()
         let old = SystemUIServerExtras()
         if old.isActive && !recovery.journal.records.isEmpty { throw PreferenceError.incompatible }
+        await preferences.prepareExtras()
         try await recovery.restore(preferences)
         if old.isActive { try await old.restoreAll() }
     }
@@ -69,7 +70,7 @@ final class NativeBackend {
         if !inventory.isEmpty, Date().timeIntervalSince(lastFullScan) < 60 {
             let owners = Set(inventory.compactMap(\.item.bundleID))
                 .union(["com.apple.controlcenter","com.apple.MenuBarAgent","com.apple.systemuiserver","com.apple.TextInputMenuAgent"])
-            return try await NativeDiscovery.scan(owners:owners)
+            return try await InventoryRecoveryPolicy.read { try await NativeDiscovery.scan(owners:owners) }
         }
         let result = try await InventoryRecoveryPolicy.read { try await NativeDiscovery.scan() }
         lastFullScan = Date()
@@ -181,8 +182,10 @@ final class NativeBackend {
         return result
     }
 
-    func synchronize(_ saved: LayoutDocument, discover: Bool, adopt: Bool) async throws -> (LayoutDocument, Bool) {
-        if discover && AXIsProcessTrusted() { inventory = try await scan() }
+    func synchronize(_ saved: LayoutDocument, discover: Bool, adopt: Bool) async throws
+        -> (layout: LayoutDocument, external: Bool, scanned: Bool) {
+        var scanned = discover && AXIsProcessTrusted()
+        if scanned { inventory = try await scan() }
         current = preferences.snapshot()
         var layout = try catalog(saved,observations:inventory)
         let changed = coordinator.observe(current,layout:&layout,external:recovery.journal.external)
@@ -196,6 +199,7 @@ final class NativeBackend {
         }
         if pendingControlMove && !discover && AXIsProcessTrusted() {
             inventory = try await scan()
+            scanned = true
         }
         var actual = visibleIDs(inventory,layout:layout)
         let common = Set(lastOrder).intersection(actual)
@@ -203,6 +207,7 @@ final class NativeBackend {
         if (pendingControlMove || (adopt && (orderChanged || moved))) && AXIsProcessTrusted() {
             try await Task.sleep(for:.milliseconds(420))
             let second = try await scan()
+            scanned = true
             let verified = visibleIDs(second,layout:layout)
             let controlID = layout.entries.first { $0.bundleID == ItemRegistry.organizerBundleID }?.id
             let hasControl = controlID.map(verified.contains) == true
@@ -220,7 +225,7 @@ final class NativeBackend {
                 appeared.contains($0.id) && ($0.policyKey != nil || ItemRegistry.positionOnlyKey(for: $0) != nil)
             }
         if !actual.isEmpty { lastOrder = actual }
-        return (layout,needsPlacement || changed.contains { !$0.hasPrefix("position:") })
+        return (layout,needsPlacement || changed.contains { !$0.hasPrefix("position:") },scanned)
     }
 
     private func visibleIDs(_ scan: [NativeItem], layout: LayoutDocument) -> [String] {
