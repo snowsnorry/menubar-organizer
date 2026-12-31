@@ -5,6 +5,7 @@ public enum DisplayMode: Sendable { case off, active, on }
 /// Exact raw values are retained separately from the semantic display mode.
 public enum Preference: Codable, Equatable, Sendable {
     case absent, flag(Bool), bits(Int), weight(Double)
+    case appBinding(executable: String, includesBundle: Bool)
 }
 
 public typealias Preferences = [String: Preference]
@@ -29,7 +30,7 @@ public enum MenuPolicy {
         switch value {
         case .absent: return key == "WiFi" ? .on : nil
         case .flag(let b): return b ? .on : .off
-        case .weight: return nil
+        case .weight, .appBinding: return nil
         case .bits(let n):
             let allowed: [Int]
             switch key {
@@ -52,7 +53,7 @@ public enum MenuPolicy {
         switch base {
         case .flag: return .flag(mode == .on)
         case .absent: return .bits(8)
-        case .weight: return nil
+        case .weight, .appBinding: return nil
         case .bits(let bits):
             if mode == .off { return .bits(bits & ~2 | 8) }
             var value = bits & ~8

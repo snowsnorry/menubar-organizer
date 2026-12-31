@@ -225,7 +225,10 @@ final class NativeBackend {
                 appeared.contains($0.id) && ($0.policyKey != nil || ItemRegistry.positionOnlyKey(for: $0) != nil)
             }
         if !actual.isEmpty { lastOrder = actual }
-        return (layout,needsPlacement || changed.contains { !$0.hasPrefix("position:") },scanned)
+        // A moved app can launch while its flag is already off. Its visible
+        // icon is deliberately excluded from visibleIDs, so check it separately.
+        let needsBinding = scanned && !movedAppBindings(layout).isEmpty
+        return (layout,needsBinding || needsPlacement || changed.contains { !$0.hasPrefix("position:") },scanned)
     }
 
     private func visibleIDs(_ scan: [NativeItem], layout: LayoutDocument) -> [String] {
@@ -283,13 +286,36 @@ final class NativeBackend {
         return numbers.count >= 2 && numbers == numbers.sorted(by:>) && Set(numbers).count == numbers.count
     }
 
+    private func movedAppBindings(_ layout: LayoutDocument) -> Preferences {
+        guard let registry = preferences.registry else { return [:] }
+        var result = Preferences()
+        for entry in layout.entries {
+            let id = entry.bundleID
+            let key = "app:" + id
+            // The orphaned icon can be stuck either visible or hidden. An AX
+            // hit is not required, but the live owner and its item must agree.
+            guard entry.policyKey == key,
+                  case .appBinding(_, false) = current["appBinding:"+id],
+                  let native = inventory.first(where: { $0.item.bundleID == id && $0.item.isSupported }),
+                  isManaged(entry) else { continue }
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            guard running.count == 1, let app = running.first, !app.isTerminated,
+                  app.processIdentifier == native.pid, app.launchDate == native.launchDate,
+                  let executable = app.executableURL,
+                  let binding = registry.bindingForMovedApp(owner: id, executable: executable) else { continue }
+            result["appBinding:"+id] = binding
+        }
+        return result
+    }
+
     func apply(_ layout: LayoutDocument, order: Bool) async throws -> [String] {
         guard canWrite else { throw PreferenceError.protection }
         var filtered = layout
         let items = try rows(layout)
         let ambiguous = Set(items.filter { $0.availability == .ambiguous }.compactMap(\.entry.policyKey))
         filtered.entries = items.filter { $0.canSetVisibility && !ambiguous.contains($0.entry.policyKey ?? "") }.map(\.entry)
-        let changes = coordinator.changes(for:filtered,current:current)
+        var changes = coordinator.changes(for:filtered,current:current)
+        changes.merge(movedAppBindings(filtered)) { _, binding in binding }
         var failed = [String]()
         for domain in Domain.allCases {
             let part = changes.filter { Domain.of($0.key) == domain }

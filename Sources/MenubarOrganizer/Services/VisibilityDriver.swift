@@ -11,7 +11,11 @@ struct ApplicationRegistry {
     private var indices = [String:Int]()
     private(set) var owners = [String:String]()
     private(set) var executables = [String:String]()
+    private var registeredPaths = Set<String>()
     private(set) var flags = Preferences()
+    private(set) var bindings = Preferences()
+
+    var values: Preferences { flags.merging(bindings) { first, _ in first } }
 
     init(_ data: Data) throws {
         guard let rows = try PropertyListSerialization.propertyList(from: data, format: nil) as? [Row],
@@ -50,13 +54,59 @@ struct ApplicationRegistry {
         }
         for id in denied { flags["app:"+id] = nil; indices["app:"+id] = nil }
         owners = relations.compactMapValues { $0.count == 1 ? $0.first : nil }
+        registeredPaths = Set(paths.keys)
         executables = paths.compactMapValues { $0.count == 1 ? $0.first : nil }
         guard !flags.isEmpty else { throw PreferenceError.unreadable }
+        for (key,index) in indices {
+            let id = String(key.dropFirst(4))
+            // An unrecognized replacement invalidates our journal entry instead
+            // of allowing recovery to remove a newly registered helper.
+            bindings["appBinding:"+id] = Self.binding(rows[index], owner: id)
+        }
+    }
+
+    private static func binding(_ row: Row, owner: String) -> Preference {
+        guard let locations = row["menuItemLocations"] as? [Row],
+              (1...2).contains(locations.count),
+              let binary = locations.first(where: { $0["adhocBinary"] != nil }),
+              let path = (binary["adhocBinary"] as? [String:[String:String]])?["_0"]?["relative"],
+              (binary as NSDictionary).isEqual(to: ["adhocBinary":["_0":["relative":path]]]),
+              locations.count == 1 || locations.contains(where: {
+                  ($0 as NSDictionary).isEqual(to: ["bundle":["_0":owner]])
+              }) else { return .absent }
+        return .appBinding(executable: path, includesBundle: locations.count == 2)
+    }
+
+    /// A development build can leave only its old ad-hoc executable registered
+    /// even after the signed app starts publishing the item under its bundle ID.
+    func bindingForMovedApp(owner: String, executable: URL) -> Preference? {
+        let suffix = executable.pathComponents.suffix(4)
+        guard owners[owner] == owner,
+              case .appBinding(let path, false) = bindings["appBinding:"+owner],
+              executables[path] == owner, !registeredPaths.contains(executable.absoluteString),
+              let old = URL(string: path), old.isFileURL, old.path != executable.path,
+              executable.isFileURL, suffix == old.pathComponents.suffix(4),
+              suffix.first?.hasSuffix(".app") == true, suffix.dropFirst().dropLast().elementsEqual(["Contents","MacOS"])
+        else { return nil }
+        return .appBinding(executable: path, includesBundle: true)
     }
 
     func updating(_ changes: Preferences) throws -> Data {
         var result = rows
         for (key,value) in changes {
+            if key.hasPrefix("appBinding:") {
+                let owner = String(key.dropFirst("appBinding:".count))
+                guard case .appBinding(let path, let include) = value,
+                      bindings[key] == .appBinding(executable:path, includesBundle:!include),
+                      let index = indices["app:"+owner],
+                      var locations = result[index]["menuItemLocations"] as? [Row] else { throw PreferenceError.stale }
+                if include {
+                    locations.append(["bundle":["_0":owner]])
+                }
+                else { locations.removeAll { $0["bundle"] != nil } }
+                result[index]["menuItemLocations"] = locations
+                continue
+            }
             guard case .flag(let enabled) = value, let index = indices[key] else { throw PreferenceError.stale }
             result[index]["isAllowed"] = enabled
         }
@@ -141,7 +191,7 @@ final class ExtraPreferences {
 enum Domain: String, CaseIterable, Codable {
     case host, input, apps, vpn, timeMachine, siri, positions
     static func of(_ key: String) -> Self {
-        if key.hasPrefix("app:") { return .apps }
+        if key.hasPrefix("app:") || key.hasPrefix("appBinding:") { return .apps }
         if key.hasPrefix("position:") { return .positions }
         switch key {
         case "Input": return .input
@@ -188,7 +238,7 @@ final class SystemPreferences {
             guard let data = try readValue(tracked,applications.domain as CFString) as? Data else { throw PreferenceError.unreadable }
             if data != block { registry = try ApplicationRegistry(data); block = data }
             guard let registry else { throw PreferenceError.unreadable }
-            return registry.flags
+            return registry.values
         case .host:
             try sync(cc,machine)
             for key in MenuPolicy.modules {

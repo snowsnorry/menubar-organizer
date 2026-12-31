@@ -33,7 +33,8 @@ public struct RecoveryJournal: Codable, Equatable, Sendable {
         for (key, record) in records {
             guard let now = current[key] else { continue }
             if !record.owns(now) {
-                if !key.hasPrefix("position:") { external[key] = now }
+                // Only visibility changes are imported into the layout.
+                if !key.hasPrefix("position:"), !key.hasPrefix("appBinding:") { external[key] = now }
                 records[key] = nil
             } else if now == record.base {
                 records[key] = nil
